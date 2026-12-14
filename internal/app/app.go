@@ -94,7 +94,7 @@ type App struct {
 	// (the user-config [[board]] `autocommit` key of the entry naming THIS store,
 	// whichever discovery arm reached it — see applyStoreAutoCommit; default
 	// false). When on, the CLI runs AutoCommitFlush after a successful mutating
-	// command.
+	// command, and after a failed one that changed a body.
 	AutoCommit bool
 
 	// ScopeWarnings are discovery-time notes bound for stderr (e.g. the global
@@ -149,10 +149,16 @@ type App struct {
 	sessionRepos  map[string]string
 	sessionWarn   []core.SessionClash
 	sessionNotes  []string
-	// notes are one-line disclosures a write queues for stderr that are not
-	// errors and not session-guard stand-downs (a priority relocated on a lane
-	// change, an explicit priority that landed on a tie). Drained by TakeNotes.
+	// notes are the one-line disclosures bound for stderr that are not errors
+	// and not session-guard stand-downs. Drained by TakeNotes.
 	notes []string
+	// writeNotes are the notes that say what a write DID (a priority relocated
+	// on a lane change, an explicit priority that landed on a tie). Each waits
+	// here, with the index it describes, until saveIndex writes that index:
+	// only then does it join notes. A write that is refused therefore reports
+	// no result — before this, a refused `set -s` printed "placed at the lane's
+	// tail" ahead of its error (t-4pvs).
+	writeNotes []writeNote
 
 	// bodiesTouched is the set of ids (tasks' and epics') whose bodies/<id>.md
 	// THIS process created, modified, or deleted (see saveBody/deleteBody).
@@ -160,8 +166,10 @@ type App struct {
 	// command's OWN body edits (e.g. `furrow note`'s prose) even when the file
 	// is already tracked, while partitionSync still leaves a co-located
 	// operator's untouched tracked-dirty body alone. nil until the first body
-	// write.
+	// write. bodyBefore is each body as it stood before this process's first
+	// write to it: a write that puts a body back takes it out of the set.
 	bodiesTouched map[string]bool
+	bodyBefore    map[string]bodyState
 
 	// preWrite is the task index as it stood on disk before this process's
 	// first index write, postWrite the index it last wrote (see saveIndex);

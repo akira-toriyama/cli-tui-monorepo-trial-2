@@ -35,8 +35,9 @@ type FlagOperand struct {
 	Value string
 }
 
-// AutoCommitFlush git-commits the board's .furrow/ after a SUCCESSFUL mutating
-// command, when this board opted into autocommit (the user-config [[board]]
+// AutoCommitFlush git-commits the board's .furrow/ after a mutating command
+// that succeeded, or that failed after changing a body, when this board opted
+// into autocommit (the user-config [[board]]
 // `autocommit = true` key; a per-machine choice, never the board's committed
 // config). It turns the standalone-board convention "touch furrow → always
 // commit" into a tool guarantee, so the backup/undo record no longer depends on
@@ -149,9 +150,11 @@ func (a *App) AutoCommitFlush(ctx context.Context, cmd string, args []string, op
 	res.CommittedBodies = committedBodies
 	// Consume what this flush just committed, so the subsequent
 	// JournalTouchedBodies (the CLI calls it after the flush) journals only
-	// what is still unpublished — normally nothing.
+	// what is still unpublished — normally nothing. The snapshot goes with
+	// it: what a later write is measured against is now the committed body.
 	for _, id := range committedBodies {
 		delete(a.bodiesTouched, id)
+		delete(a.bodyBefore, id)
 	}
 	return res
 }

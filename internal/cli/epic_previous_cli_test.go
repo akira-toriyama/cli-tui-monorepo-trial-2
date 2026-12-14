@@ -178,3 +178,120 @@ func TestEpicDonePreviousSaysWhyThereIsNone(t *testing.T) {
 		t.Errorf("done on a repo-less box should say it has no repo:\n%s", got)
 	}
 }
+
+// heldPreviousFixture leaves box c active on me/r1 and me/r2, with two
+// recorded boxes behind it: q (both repos, the newer record) and old (me/r2
+// alone, the older one). Box o, on me/r1, has no record.
+func heldPreviousFixture(t *testing.T) (ec, eq, eold, eo string) {
+	t.Helper()
+	initStore(t)
+	ec = addEpic(t, "box c", "-r", "me/r1", "-r", "me/r2")
+	eq = addEpic(t, "box q", "-r", "me/r1", "-r", "me/r2")
+	eold = addEpic(t, "box old", "-r", "me/r2")
+	eo = addEpic(t, "box o", "-r", "me/r1")
+	clockAt(t, 8)
+	mustRun(t, "epic", "activate", eold)
+	mustRun(t, "epic", "deactivate", eold)
+	clockAt(t, 9)
+	mustRun(t, "epic", "activate", eq)
+	mustRun(t, "epic", "deactivate", eq)
+	clockAt(t, 10)
+	mustRun(t, "epic", "activate", ec)
+	return ec, eq, eold, eo
+}
+
+// `epic done --activate` used to print `return with furrow epic activate <q>`
+// for a box the opened one had just taken a slot from, and that command was
+// refused (t-aerf). The box that cannot open is passed over: the line and the
+// JSON key name the newest box that can, and the command they give works.
+func TestEpicDoneActivatePreviousPassesOverABoxThatCannotOpen(t *testing.T) {
+	ec, eq, eold, eo := heldPreviousFixture(t)
+
+	got := mustRun(t, "epic", "done", ec, "--activate", eo)
+	if want := "previous: " + eold + ` "box old" (activated `; !strings.Contains(got, want) ||
+		!strings.Contains(got, "return with `furrow epic activate "+eold+"`") {
+		t.Errorf("the previous line should name %s, the newest box that can open:\n%s", eold, got)
+	}
+	if strings.Contains(got, "furrow epic activate "+eq) {
+		t.Errorf("the line must not print a command that is refused:\n%s", got)
+	}
+	if fe, _ := runErr(t, "epic", "activate", eq); fe == nil || fe.Kind != "epic-active-clash" {
+		t.Errorf("fixture: activating %s should be an epic-active-clash, got %+v", eq, fe)
+	}
+	mustRun(t, "epic", "activate", eold) // the command the line gave
+}
+
+// --json: a non-null `previous` is a box `epic activate` accepts, in the
+// shape it always had ({id, title, at}).
+func TestEpicDoneActivatePreviousJSONIsABoxThatCanOpen(t *testing.T) {
+	ec, _, eold, eo := heldPreviousFixture(t)
+
+	jgot := mustRun(t, "--json", "epic", "done", ec, "--activate", eo)
+	var env struct {
+		Previous map[string]any `json:"previous"`
+	}
+	if err := json.Unmarshal([]byte(jgot), &env); err != nil {
+		t.Fatalf("parse previous: %v\n%s", err, jgot)
+	}
+	if env.Previous["id"] != eold || len(env.Previous) != 3 || env.Previous["title"] != "box old" || env.Previous["at"] == nil {
+		t.Errorf("previous = %v, want {id: %s, title, at} and no other key\n%s", env.Previous, eold, jgot)
+	}
+	mustRun(t, "epic", "activate", eold)
+}
+
+// When every recorded box waits on a held slot, the standalone verbs say so
+// and name the newest with its holder. `unknown (… no activation record)`
+// would be false, and --json answers null as for every "no suggestion".
+func TestEpicPreviousSaysWhenEveryRecordedBoxIsHeld(t *testing.T) {
+	ec, eq, eold, eo := heldPreviousFixture(t)
+	// c lets me/r1 go to o and keeps me/r2; the one box that could open closes.
+	mustRun(t, "epic", "deactivate", ec)
+	mustRun(t, "epic", "set", ec, "--rm-repo", "me/r1")
+	mustRun(t, "epic", "activate", ec)
+	mustRun(t, "epic", "activate", eo)
+	mustRun(t, "epic", "done", eold)
+
+	want := "previous: none can open yet (the newest record is " + eq + ` "box q", which waits on a held slot: me/r1 by ` + eo + ") — pick one with `furrow epic ls`\n"
+	for _, verb := range []string{"deactivate", "done"} {
+		got := mustRun(t, "epic", verb, ec)
+		if !strings.Contains(got, want) {
+			t.Errorf("epic %s should say why nothing can open (%q):\n%s", verb, want, got)
+		}
+		if strings.Contains(got, "furrow epic activate "+eq) {
+			t.Errorf("epic %s must not print a command that is refused:\n%s", verb, got)
+		}
+		if verb == "deactivate" {
+			mustRun(t, "epic", "activate", ec)
+		}
+	}
+	mustRun(t, "epic", "reopen", ec)
+	mustRun(t, "epic", "activate", ec)
+	if jgot := mustRun(t, "--json", "epic", "deactivate", ec); !strings.Contains(jgot, `"previous": null`) {
+		t.Errorf("--json should answer previous: null when nothing can open:\n%s", jgot)
+	}
+}
+
+// When the declared successor is the box whose slot is held, the successor
+// line says so for the plan, and the freed slot the plan left uncovered still
+// gets its previous line — the box is the newest record there too.
+func TestEpicDoneActivateHeldSuccessorStillGetsAPreviousLine(t *testing.T) {
+	initStore(t)
+	ec := addEpic(t, "box c", "-r", "me/r1", "-r", "me/r2")
+	ep := addEpic(t, "box p", "-r", "me/r1", "-r", "me/r2")
+	eo := addEpic(t, "box o", "-r", "me/r1")
+	mustRun(t, "epic", "activate", ep)
+	mustRun(t, "epic", "deactivate", ep)
+	mustRun(t, "epic", "activate", ec)
+	mustRun(t, "epic", "set", ec, "--successor", ep)
+
+	got := mustRun(t, "epic", "done", ec, "--activate", eo)
+	if want := "successor: " + ep + ` "box p" cannot open yet — its slot is held (me/r1 by ` + eo + ")"; !strings.Contains(got, want) {
+		t.Errorf("the successor line should say why it cannot open (%q):\n%s", want, got)
+	}
+	if want := "previous: none can open yet (the newest record is " + ep + ` "box p"`; !strings.Contains(got, want) {
+		t.Errorf("the freed slot should get a previous line (%q):\n%s", want, got)
+	}
+	if strings.Contains(got, "furrow epic activate "+ep) {
+		t.Errorf("no line may print a command that is refused:\n%s", got)
+	}
+}
