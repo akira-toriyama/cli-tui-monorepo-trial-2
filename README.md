@@ -130,7 +130,7 @@ furrow uses a **hybrid** layout: one machine-written JSON shard per task for str
 .furrow/
 ├── .gitattributes       # bodies/*.md merge=union
 ├── config.toml          # human config (furrow only READS this, except `furrow config set`'s surgical edit)
-├── meta.json            # board-wide layout version {"schema_version": 12} — written ONLY by furrow, raised ONLY by `furrow upgrade`
+├── meta.json            # board-wide layout version {"schema_version": 13} — written ONLY by furrow, raised ONLY by `furrow upgrade`
 ├── tasks/
 │   ├── t-k3m9p.json     # one metadata shard per task — written ONLY by the single core.MarshalTask path
 │   └── t-p4q2r.json
@@ -195,7 +195,7 @@ furrow upgrade              # 3. preview: which stores change, and how many shar
 furrow upgrade --yes && furrow sync
 ```
 
-On a [standalone board](#standalone-a-local-board-with-no-remote) `upgrade` drops the checklist and the `sync` step; the gate is unchanged. `furrow board` reports `writable`/`schema_state` and **never fails on a mismatch**, which makes it the CI pre-flight. The error details and the reasoning are `furrow --help`'s and [docs/architecture.md](docs/architecture.md#the-repos-field-and-the-two-sided-version-gate)'s; the 2026-07-13 outage the gate answers is in [docs/non-goals.md](docs/non-goals.md#no-automatic-schema-migration).
+`upgrade` starts from layout v12, what every furrow v10 writes: an older board is `schema-too-old`, exit 2, until a v10 release has upgraded it. On a [standalone board](#standalone-a-local-board-with-no-remote) `upgrade` drops the checklist and the `sync` step; the gate is unchanged. `furrow board` reports `writable`/`schema_state` and **never fails on a mismatch**, which makes it the CI pre-flight. The error details and the reasoning are `furrow --help`'s and [docs/architecture.md](docs/architecture.md#the-repos-field-and-the-two-sided-version-gate)'s; the 2026-07-13 outage the gate answers is in [docs/non-goals.md](docs/non-goals.md#no-automatic-schema-migration).
 
 ### A key furrow doesn't know is preserved, not dropped
 
@@ -340,7 +340,7 @@ The generated table is the machine-guaranteed surface; these are the behavior co
 
 furrow needs no MCP server and no plugin — the plain CLI **is** the agent interface: `--json`/`--ndjson` on every read, machine-actionable error envelopes, and a clonable plain-text store the agent can read (and, for bodies, write) directly. A daemon or a second protocol would add operational surface without adding a capability (see [docs/non-goals.md](docs/non-goals.md)). The integration is a `CLAUDE.md` contract plus the `--json` flag, and furrow never prompts.
 
-**The contract is `furrow --help`**, printed by the binary rather than kept here: `bodies/*.md` are yours to edit, every shard and `meta.json` is furrow's (never hand-edit them), the exit codes, the stderr error envelope (branch on its `kind` — a closed vocabulary `furrow vocab error-kinds` prints — on `retryable`, and on `candidates` when an input almost resolved; never on the message), the JSON shapes, the one list of destructive operations that preview unless `--yes`, and the two schema-gate kinds. Each command's `--help` carries the rest — `furrow board --json` as the write pre-flight (`writable` / `schema_state`), `edit --body` and `note` for body writes that keep `updated` honest, `show <id>... --no-body` for a lean batch read.
+**The contract is `furrow --help`**, printed by the binary rather than kept here: `bodies/*.md` are yours to edit, every shard and `meta.json` is furrow's (never hand-edit them), the exit codes, the stderr error envelope (branch on its `kind` — a closed vocabulary `furrow vocab error-kinds` prints — on `retryable`, and on `candidates` when an input almost resolved; never on the message), the JSON shapes, the one list of destructive operations that preview unless `--yes`, and the schema-gate kinds. Each command's `--help` carries the rest — `furrow board --json` as the write pre-flight (`writable` / `schema_state`), `edit --body` and `note` for body writes that keep `updated` honest, `show <id>... --no-body` for a lean batch read.
 
 **Read a board at working scale before writing one: [furrow-usage-example](https://github.com/akira-toriyama/furrow-usage-example).** A hundred tasks in five boxes with 181 dependency edges, plus the logs of fresh sessions acting on it read-only (its `docs/drills.md`) — where a real board trips an agent, and what removed each trip.
 
@@ -644,7 +644,7 @@ Every shard and `meta.json` is written by its kind's one marshaller, with a fixe
 ## Status
 
 - **Working:** furrow is **CLI-only** and everything in this README ships, at
-  board layout v12 (what each layout added: `core.SchemaVersion` in
+  board layout v13 (what each layout added: `core.SchemaVersion` in
   `internal/core/task.go`). `sh scripts/check.sh` is the full local
   verification.
 - **Released:** with GoReleaser, to the Homebrew tap and the nix flake — see
