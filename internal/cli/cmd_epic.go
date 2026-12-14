@@ -227,10 +227,27 @@ func newEpicShowCmd() *cobra.Command {
 	var noBody bool
 	cmd := &cobra.Command{
 		Use:   "show <epic>",
-		Short: "Show one epic: goal, meta, progress, member tasks, and its body",
-		Long: "Show one epic: goal, meta, progress, member tasks, and its body.\n\n" +
+		Short: "Show one epic: goal, meta, progress, member tasks by dep stage, and its body",
+		Long: "Show one epic: goal, meta, progress, member tasks by dep stage, and its body.\n\n" +
 			"--no-body omits the body (body_text under --json) — the lean metadata read,\n" +
 			"the same switch `furrow show <epic-id> --no-body` honors.\n\n" +
+			"The members are listed by dep STAGE: `stage 0` holds the members with no\n" +
+			"unfinished dep (what can start now), `stage N` the ones whose latest\n" +
+			"unfinished dep is in stage N-1. A stage is counted from the deps alone,\n" +
+			"never from the lane: a backlog member with no unfinished dep is in stage 0,\n" +
+			"and the row's glyph still says whether it is actionable (`furrow ls --help`\n" +
+			"has the glyphs). Done and parked members have no stage. They come after\n" +
+			"the stages, the parked ones under their lane and the done ones last.\n\n" +
+			"An unfinished dep the stages do not show counts as ONE stage, however long\n" +
+			"its own chain is, and the row names it: a task outside the box (`← waits\n" +
+			"on <id> (outside this box)`), a parked member (`<id> (<lane>)`) or an id\n" +
+			"the board does not hold (`<id> (missing)`). So the list can begin at\n" +
+			"stage 1: nothing in the box can start yet.\n\n" +
+			"Under --json `tasks` keeps the canonical order and each row carries `stage`\n" +
+			"(an integer; null for a done or parked member). When the deps among the\n" +
+			"staged members form a cycle there are no stages: the rows are listed flat,\n" +
+			"`stage` is null on every row, and a note on stderr (under --json too) says\n" +
+			"so; `furrow lint --code dep-cycle` names the cycle.\n\n" +
 			"A box with no non-terminal member left and a parked member whose due is\n" +
 			"still ahead is WAITING: it prints `⏳ waiting until <due> (<task>)` for the\n" +
 			"earliest such due (`waiting: {until, task}` in --json), and it is not\n" +

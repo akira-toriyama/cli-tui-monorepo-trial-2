@@ -162,14 +162,17 @@ func emitShow(a *app.App, entries []app.ShowEntry, mentions [][]core.Task, noBod
 				// --no-body OMITS the key, as it does for a task (showView drops
 				// to the bare core.Task) — not an empty string, which a consumer
 				// cannot tell from a box whose body really is empty.
-				return toEpicDetailView(e).meta()
+				return toEpicDetailView(a, e).meta()
 			}
-			return toEpicDetailView(e)
+			return toEpicDetailView(a, e)
 		}
 		return showView(*entries[i].Task, mentionsAt(i), noBody, backlinks)
 	}
 	views := make([]any, 0, len(entries))
 	for i := range entries {
+		if e := entries[i].Epic; e != nil {
+			stageCycleNote(e)
+		}
 		views = append(views, view(i))
 	}
 	emitList(views, func() {
