@@ -94,7 +94,7 @@ type App struct {
 	// (the user-config [[board]] `autocommit` key of the entry naming THIS store,
 	// whichever discovery arm reached it — see applyStoreAutoCommit; default
 	// false). When on, the CLI runs AutoCommitFlush after a successful mutating
-	// command.
+	// command, and after a failed one that changed a body.
 	AutoCommit bool
 
 	// ScopeWarnings are discovery-time notes bound for stderr (e.g. the global
@@ -166,8 +166,10 @@ type App struct {
 	// command's OWN body edits (e.g. `furrow note`'s prose) even when the file
 	// is already tracked, while partitionSync still leaves a co-located
 	// operator's untouched tracked-dirty body alone. nil until the first body
-	// write.
+	// write. bodyBefore is each body as it stood before this process's first
+	// write to it: a write that puts a body back takes it out of the set.
 	bodiesTouched map[string]bool
+	bodyBefore    map[string]bodyState
 
 	// preWrite is the task index as it stood on disk before this process's
 	// first index write, postWrite the index it last wrote (see saveIndex);
