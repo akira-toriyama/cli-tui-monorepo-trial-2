@@ -404,14 +404,26 @@ func (s *syncRun) preflight() error {
 		if err != nil {
 			return err
 		}
+		// The push names a remote, and a repository `git init` made has none:
+		// the advice then starts one step earlier, and "origin" is the name
+		// that step gives it. A listing that fails keeps the plain advice.
+		remote, addRemote := "origin", ""
+		if remotes, rerr := r.Remotes(ctx); rerr == nil {
+			switch {
+			case len(remotes) == 0:
+				addRemote = fmt.Sprintf("give this repository a remote, which it does not have (`git -C %s remote add origin <url>`), then ", r.Toplevel())
+			case !slices.Contains(remotes, remote):
+				remote = remotes[0]
+			}
+		}
 		if !hasCommit {
 			return &core.Error{
 				Code: core.CodeValidation,
 				Kind: core.KindSyncNoUpstream,
 				Msg: fmt.Sprintf("branch %s in %s has no commits yet — nothing to pull from or push to, so nothing was committed. "+
 					"sync is the shared-board ritual; a standalone board is backed up by autocommit, not sync. To share this board, "+
-					"make the first commit and track a remote branch (`git -C %s commit --allow-empty -m 'first commit'`, then `git -C %s push -u origin %s`), "+
-					"then re-run furrow sync", branch, r.Toplevel(), r.Toplevel(), r.Toplevel(), branch),
+					"%smake the first commit and track a remote branch (`git -C %s commit --allow-empty -m 'first commit'`, then `git -C %s push -u %s %s`), "+
+					"then re-run furrow sync", branch, r.Toplevel(), addRemote, r.Toplevel(), r.Toplevel(), remote, branch),
 			}
 		}
 		return &core.Error{
@@ -419,7 +431,7 @@ func (s *syncRun) preflight() error {
 			Kind: core.KindSyncNoUpstream,
 			Msg: fmt.Sprintf("branch %s in %s tracks no upstream — nothing to pull from or push to, so nothing was committed. "+
 				"sync is the shared-board ritual; a standalone board is backed up by autocommit, not sync. To share this board, "+
-				"track a remote branch (`git -C %s push -u origin %s`), then re-run furrow sync", branch, r.Toplevel(), r.Toplevel(), branch),
+				"%strack a remote branch (`git -C %s push -u %s %s`), then re-run furrow sync", branch, r.Toplevel(), addRemote, r.Toplevel(), remote, branch),
 		}
 	}
 	return nil
@@ -660,7 +672,7 @@ func (s *syncRun) refuseSeriesFork() error {
 		"the fork: a field the two sides set differently on another task is found only by the rebase, and stops the " +
 		"next sync with its own message. "
 	if len(settable) > 0 {
-		msg += decideFirst(settable)
+		msg += decideFirst(s.r.Toplevel(), settable)
 	}
 	msg += closeRemedy(s.r.Toplevel(), ds, read)
 	if len(undecoded) > 0 {
@@ -755,7 +767,7 @@ func (s *syncRun) resolveRebaseStop(before map[string]bool, stop error) error {
 	msg := "pull --rebase hit conflicts; the rebase was aborted and the board restored " +
 		"(your local sync commit is intact). Resolve the paths by hand (pull, fix, commit), then re-run furrow sync"
 	if fields != nil {
-		msg = "pull --rebase hit conflicts that no field-wise merge resolves (" + describeConflictFields(fields) +
+		msg = "pull --rebase hit conflicts that no field-wise merge resolves (" + describeConflictValues(fields, conflictValues(unresolved)) +
 			"); the rebase was aborted and the board restored (your local sync commit is intact). "
 		// A task both sides closed is settled whole, by closeRemedy (no command
 		// sets `closed`); every other shard gets the field-wise sentence — and
@@ -770,12 +782,13 @@ func (s *syncRun) resolveRebaseStop(before map[string]bool, stop error) error {
 		switch {
 		case len(disputes) == 0:
 			msg += "Decide those fields: to take the other side's value, set it with a furrow command on this checkout " +
-				"(`git -C <board> show @{u}:<path>` shows it) and re-run furrow sync — the merge then keeps your other " +
-				"fields; to keep yours, the other side has to take it. Shards that differ in other fields merge on their own"
+				"(" + showUpstream(r.Toplevel(), fields) + " prints it) and re-run furrow sync — the merge then keeps your " +
+				"other fields; to keep yours, take theirs that way, then set yours again and sync once more. Shards that " +
+				"differ in other fields merge on their own"
 		case len(settable) == 0:
 			msg += closeRemedy(r.Toplevel(), disputes, read)
 		default:
-			msg += decideFirst(settable) + closeRemedy(r.Toplevel(), disputes, read)
+			msg += decideFirst(r.Toplevel(), settable) + closeRemedy(r.Toplevel(), disputes, read)
 		}
 	}
 	// On a board the arriving upgrade left behind, every step above is one
@@ -898,10 +911,51 @@ func (p *SyncProgress) SyncSummary() string {
 // decideFirst is the field-wise instruction said in front of closeRemedy when
 // a stop also disputes fields the steps do not take from upstream. One
 // sentence for both stops (the rebase's mixed one, the fork check's).
-func decideFirst(settable map[string][]string) string {
+func decideFirst(top string, settable map[string][]string) string {
 	return "Decide " + describeConflictFields(settable) + " first: to take the other side's value, set it with " +
-		"a furrow command on this checkout (`git -C <board> show @{u}:<path>` shows it); to keep yours, the " +
-		"other side has to take it. "
+		"a furrow command on this checkout (" + showUpstream(top, settable) + " prints it); to keep yours, take " +
+		"theirs now and set yours again after the sync. "
+}
+
+// showUpstream is the command that prints upstream's copy of each refused
+// shard, under closeRemedy's rule: a backticked span runs as it stands, so it
+// carries the real toplevel and paths, never a placeholder.
+func showUpstream(top string, fields map[string][]string) string {
+	paths := make([]string, 0, len(fields))
+	for p := range fields {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for i, p := range paths {
+		paths[i] = fmt.Sprintf("`git -C %s show @{u}:%s`", ShellQuote(top), ShellQuote(p))
+	}
+	return strings.Join(paths, ", ")
+}
+
+// describeConflictValues is describeConflictFields with the two values beside
+// each field — ".furrow/tasks/t-x.json: lane (upstream "done", yours
+// "backlog")" — for the stop that asks the reader to decide between them: the
+// value upstream holds can move between two syncs, and a message that names
+// the field alone reads the same both times. A shard with no values read is
+// rendered as describeConflictFields renders it.
+func describeConflictValues(fields map[string][]string, values map[string]map[string][2]string) string {
+	paths := make([]string, 0, len(fields))
+	for p := range fields {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	parts := make([]string, len(paths))
+	for i, p := range paths {
+		fs := make([]string, len(fields[p]))
+		for j, f := range fields[p] {
+			fs[j] = f
+			if v, ok := values[p][f]; ok {
+				fs[j] = f + " (upstream " + v[0] + ", yours " + v[1] + ")"
+			}
+		}
+		parts[i] = p + ": " + strings.Join(fs, ", ")
+	}
+	return strings.Join(parts, "; ")
 }
 
 // describeConflictFields renders the refused shards for the error line:

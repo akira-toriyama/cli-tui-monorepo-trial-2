@@ -185,8 +185,8 @@ func TestSyncForkStopNamesEveryFieldTheForkedTaskDisputes(t *testing.T) {
 		t.Errorf("details.fields = %v, want the title the two sides dispute on %s", details["fields"], id)
 	}
 	if want := "Decide " + closedShard(id) + ": title first: to take the other side's value, set it with a furrow " +
-		"command on this checkout (`git -C <board> show @{u}:<path>` shows it); to keep yours, the other side has " +
-		"to take it. Settle " + id + " on upstream's side. In this order: (1) "; !strings.Contains(fe.Msg, want) {
+		"command on this checkout (" + c.showUpstream(id) + " prints it); to keep yours, take theirs now and set " +
+		"yours again after the sync. Settle " + id + " on upstream's side. In this order: (1) "; !strings.Contains(fe.Msg, want) {
 		t.Errorf("message lacks %q:\n%s", want, fe.Msg)
 	}
 	if strings.Contains(fe.Msg, "checkout @{u}") {
@@ -195,7 +195,7 @@ func TestSyncForkStopNamesEveryFieldTheForkedTaskDisputes(t *testing.T) {
 
 	c.on(c.b)
 	mustRun(t, "set", id, "--title", "plants upstream")
-	c.follow(fe.Msg, "furrow rm "+mine+" --yes", "furrow sync")
+	c.follow(fe.Msg, strings.Trim(c.showUpstream(id), "`"), "furrow rm "+mine+" --yes", "furrow sync")
 	c.wantSettled([]string{theirs}, mine)
 	if got := c.tasks(c.b)[id].Title; got != "plants upstream" {
 		t.Errorf("the title = %q, want the value both sides now agree on", got)
@@ -324,4 +324,43 @@ func TestSyncForkCheckLetsOneOccurrenceThrough(t *testing.T) {
 		mustRun(t, "sync")
 		c.wantSettled([]string{same})
 	})
+}
+
+// The stop on a field two sides set differently prints both values. A planner
+// session moved a task to backlog while a worker session moved it to
+// in-progress; the message named `lane` alone, the planner took upstream's
+// value as told, and the worker had closed the task meanwhile — the second
+// stop read word for word like the first, as if the step had failed. With the
+// values in the line, the second stop shows upstream moved.
+func TestSyncConflictPrintsBothSidesValues(t *testing.T) {
+	c := newCloseBoards(t)
+	c.on(c.a)
+	id := addTask(t, "write the changelog", "--lane", "ready")
+	mustRun(t, "sync")
+	c.on(c.b)
+	mustRun(t, "sync")
+
+	c.on(c.a)
+	mustRun(t, "move", id, "in-progress")
+	mustRun(t, "sync")
+	c.on(c.b)
+	mustRun(t, "set", id, "--lane", "backlog")
+	fe := c.stop()
+	if want := closedShard(id) + `: lane (upstream "in-progress", yours "backlog")`; !strings.Contains(fe.Msg, want) {
+		t.Fatalf("the stop does not print the two lanes (%s):\n%s", want, fe.Msg)
+	}
+
+	// Upstream moves on before this checkout has taken its value.
+	c.on(c.a)
+	mustRun(t, "done", id)
+	mustRun(t, "sync")
+	c.on(c.b)
+	mustRun(t, "set", id, "--lane", "in-progress")
+	fe = c.stop()
+	if want := `lane (upstream "done", yours "in-progress")`; !strings.Contains(fe.Msg, want) {
+		t.Fatalf("the second stop does not show that upstream moved (%s):\n%s", want, fe.Msg)
+	}
+	c.on(c.b)
+	mustRun(t, "set", id, "--lane", "done")
+	mustRun(t, "sync")
 }
