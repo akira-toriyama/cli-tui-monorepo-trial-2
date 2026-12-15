@@ -232,7 +232,7 @@ func TestEpicAddNeverActivates(t *testing.T) {
 // the epic mirror of withBoardRepo's union (t-mzek: plain captures used to land
 // unfiled, each one a fresh epic-required lint error the pre-push gate then
 // rejects). Zero or two actives, an explicit -e, and an explicit "unfiled"
-// (NoEpic, the CLI's `-e ”`) all inherit nothing.
+// (NoEpic, the CLI's `--unfiled`) all inherit nothing.
 func TestAddInheritsSingleActiveEpic(t *testing.T) {
 	a := newApp()
 	box := mustEpic(t, a, "focus box", EpicAddOpts{Repos: []string{"o/r"}})
@@ -256,7 +256,7 @@ func TestAddInheritsSingleActiveEpic(t *testing.T) {
 		t.Errorf("bare add must inherit the single active epic %s, got %q", box, t1.Epic)
 	}
 
-	// Explicit unfiled (-e '') wins over inheritance.
+	// Explicit unfiled (--unfiled) wins over inheritance.
 	t2, err := a.Add("deliberately unfiled", AddOpts{NoEpic: true})
 	if err != nil {
 		t.Fatal(err)
