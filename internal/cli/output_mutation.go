@@ -102,7 +102,7 @@ func clampEntry(field string, requested, stored *int) *clampedView {
 
 // changedFields lists the task fields that differ between before and after
 // (json field names), so an agent need not diff the two objects itself. The
-// `updated` stamp and the immutable `created`/`body` are omitted — `updated`
+// `updated` stamp and the immutable `created` are omitted — `updated`
 // because it is derived: it moves exactly when this list is non-empty (or when
 // the write was prose, which `changed` deliberately does not track), so
 // reporting it would only ever restate the answer.
