@@ -7,7 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/akira-toriyama/ridge/internal/board"
+	"github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/tui/internal/board"
 )
 
 // The DELETE gate: the `delete` row of the task edit overlay and of the epic
