@@ -53,7 +53,7 @@ The [Command reference](#command-reference): a table generated from the binary, 
 
 ## Install
 
-> Releases are cut with GoReleaser and distributed via the Homebrew tap and the nix flake ([Releases page](https://github.com/akira-toriyama/furrow/releases)). Each release artifact carries a GitHub build-provenance attestation — verify a download with `gh attestation verify <file> --repo akira-toriyama/furrow` — and each archive an SPDX 2.3 SBOM (`<archive>.spdx.sbom.json`) with its own attestation, verified by adding `--predicate-type https://spdx.dev/Document/v2.3`.
+> Releases are cut with GoReleaser and distributed via the Homebrew tap and the nix flake ([Releases page](https://github.com/akira-toriyama/cli-tui-monorepo-trial-2/releases), under tags named `apps/cli/vX.Y.Z`). Each release artifact carries a GitHub build-provenance attestation — verify a download with `gh attestation verify <file> --repo akira-toriyama/cli-tui-monorepo-trial-2 --signer-workflow akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/publish.yml` — and each archive an SPDX 2.3 SBOM (`<archive>.spdx.sbom.json`) with its own attestation, verified by adding `--predicate-type https://spdx.dev/Document/v2.3`.
 
 ```sh
 # Homebrew (tap)
