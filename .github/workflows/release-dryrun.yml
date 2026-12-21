@@ -1,0 +1,42 @@
+name: release-dryrun
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-dryrun-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # A line is a directory with a .goreleaser.yaml; nothing here names one.
+  lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lines: ${{ steps.lines.outputs.lines }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: lines
+        run: echo "lines=$(printf '%s\n' apps/*/.goreleaser.yaml | jq -Rnc '[inputs | rtrimstr("/.goreleaser.yaml")]')" | tee -a "$GITHUB_OUTPUT"
+
+  dryrun:
+    needs: lines
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(needs.lines.outputs.lines) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/build-line
+        with:
+          line: ${{ matrix.line }}
