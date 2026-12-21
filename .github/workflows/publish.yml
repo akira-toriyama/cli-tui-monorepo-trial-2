@@ -73,13 +73,13 @@ jobs:
           persist-credentials: false
       - if: steps.state.outputs.state != 'whole'
         run: sh util/scripts/check-release-pin.sh "$TAG"
-      - uses: ./.github/actions/build-line
+      - uses: $/.github/actions/build-line
         id: build
         if: steps.state.outputs.state != 'whole'
         with:
           line: ${{ steps.state.outputs.line }}
           version: ${{ steps.state.outputs.version }}
-      - uses: ./.github/actions/attest-line
+      - uses: $/.github/actions/attest-line
         if: steps.state.outputs.state != 'whole'
         with:
           line: ${{ steps.state.outputs.line }}

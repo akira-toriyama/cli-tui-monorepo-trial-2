@@ -6,10 +6,10 @@ schema = 1
 exclude_authors = ['dependabot[bot]', 'renovate[bot]']
 
 [[packages]]
-path = "apps/cli"       # furrow: tags apps/cli/vX.Y.Z
+path = "apps/cli" # furrow: tags apps/cli/vX.Y.Z
 
 [[packages]]
-path = "apps/tui"       # ridge: tags apps/tui/vX.Y.Z
+path = "apps/tui" # ridge: tags apps/tui/vX.Y.Z
 
 [commit]
 

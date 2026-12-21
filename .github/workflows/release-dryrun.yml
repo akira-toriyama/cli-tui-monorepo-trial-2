@@ -37,6 +37,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/build-line
+      - uses: $/.github/actions/build-line
         with:
           line: ${{ matrix.line }}
