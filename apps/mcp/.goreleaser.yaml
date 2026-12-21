@@ -1,0 +1,59 @@
+version: 2
+
+project_name: mcp
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: mcp
+    main: .
+    binary: mcp
+    env: [CGO_ENABLED=0]
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+# The SPDX version is pinned: actions/attest derives the predicateType from it.
+sboms:
+  - artifacts: archive
+    documents:
+      - "${artifact}.spdx.sbom.json"
+    args: ["$artifact", "--output", "spdx-json@2.3=$document"]
+
+# Written to dist/homebrew/Casks/mcp.rb and never pushed from here: the tap
+# moves after the release is public (.github/workflows/publish.yml).
+homebrew_casks:
+  - repository:
+      owner: akira-toriyama
+      name: homebrew-cli-tui-monorepo-trial-2
+    skip_upload: true
+    directory: Casks
+    # Stated, because the default is built from the bare tag this build is told
+    # (vX.Y.Z), and the release sits at apps/mcp/vX.Y.Z.
+    url:
+      template: "https://github.com/akira-toriyama/cli-tui-monorepo-trial-2/releases/download/apps/mcp/v{{ .Version }}/{{ .ArtifactName }}"
+    homepage: https://github.com/akira-toriyama/cli-tui-monorepo-trial-2
+    description: "Trial build of an empty mcp line"
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/mcp"]
+          end
+
+# glyph owns the tag, the draft and the notes; this file only builds.
+changelog:
+  disable: true
+release:
+  disable: true
