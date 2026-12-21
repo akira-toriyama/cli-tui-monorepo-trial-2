@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/akira-toriyama/furrow/v11/internal/app"
+	"github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/cli/v12/internal/app"
 	"github.com/spf13/cobra"
 )
 
