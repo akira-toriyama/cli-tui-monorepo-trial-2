@@ -44,7 +44,7 @@ homebrew_casks:
     # Stated, because the default is built from the bare tag this build is told
     # (vX.Y.Z), and the release sits at apps/cli/vX.Y.Z.
     url:
-      template: "https://github.com/akira-toriyama/cli-tui-monorepo-trial-2/releases/download/apps/cli/v{{ .Version }}/{{ .ArtifactName }}"
+      template: "https://github.com/akira-toriyama/cli-tui-monorepo-trial-2/releases/download/apps/tui/v{{ .Version }}/{{ .ArtifactName }}"
     homepage: https://github.com/akira-toriyama/cli-tui-monorepo-trial-2
     description: "Trial build of furrow (cli line) — not the real furrow"
     hooks:

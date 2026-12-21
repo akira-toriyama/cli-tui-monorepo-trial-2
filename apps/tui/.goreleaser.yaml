@@ -13,7 +13,7 @@ builds:
     env: [CGO_ENABLED=0]
     ldflags:
       - -s -w
-      - -X github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/tui/internal/version.Version={{.Version}}
+      - -X github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/tui/internal/ver.Version={{.Version}}
       - -X github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/tui/internal/version.Commit={{.FullCommit}}
       - -X github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/tui/internal/version.Date={{.CommitDate}}
     goos: [linux, darwin]
