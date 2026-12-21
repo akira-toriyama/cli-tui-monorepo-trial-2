@@ -8,12 +8,12 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/akira-toriyama/furrow/v10/internal/claudecode"
 	"github.com/akira-toriyama/furrow/v10/internal/config"
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 	"github.com/akira-toriyama/furrow/v10/internal/dirlock"
@@ -72,15 +72,11 @@ type App struct {
 	// silently assert UTC days.
 	Loc *time.Location
 
-	// DefaultLabel is a central board's LITERAL `label` tag ("" = none): `add`
-	// unions it into the task's labels, like a GitHub Issues label auto-applied
-	// per board. It never filters reads — scoping is DefaultRepo's job.
-	DefaultLabel string
-
 	// DefaultRepo is the board-scope repo from a pointer, a central board, or —
 	// when neither supplied one — the board's own config.toml `default_repo`
-	// ("" = none): `add` unions it into the task's repos (suppressed by
-	// --draft) and reads filter by it when AutoFilter is on. See applyBoardScope
+	// ("" = none): `add` files a task under it, or makes it the assignee repo
+	// of a task an explicit -r files elsewhere (placeAdd; --draft suppresses
+	// both), and reads filter by it when AutoFilter is on. See applyBoardScope
 	// for the precedence.
 	DefaultRepo string
 
@@ -102,6 +98,11 @@ type App struct {
 	// auto repo from).
 	ScopeWarnings []string
 
+	// ScopeDeclared reports that discovery consulted an operator-authored
+	// scope declaration — a pointer's default_repo, a [[board]]'s repo,
+	// FURROW_BOARD's "auto" — whatever it resolved to (resolution.ScopeDeclared).
+	ScopeDeclared bool
+
 	// CopyOf is the configured board this store is a git worktree's copy of
 	// ("" = it is not one). Non-empty means every write, sync and config edit
 	// is refused (worktree_copy.go).
@@ -114,6 +115,13 @@ type App struct {
 	// even before its first task exists.
 	BoardRepos []string
 
+	// As is the name this process writes under: the value of EnvAs, "" when
+	// unset. `claim` and `release` require it (claimName), a write to a task
+	// another name holds is told so by comparing against it
+	// (noteForeignClaims), and `sync` signs its commit with it. furrow reads
+	// nothing into it.
+	As string
+
 	// Source records how the store was discovered — one of the Source* constants.
 	// `furrow board` surfaces it so an agent sees why this store/scope is active,
 	// and it is what the LAYOUT axis is derived from (see layoutOf): SourceLocal
@@ -125,38 +133,14 @@ type App struct {
 	// the retry budget instantly.
 	sleep func(time.Duration)
 
-	// Sessions is the co-located-session write guard's registry (see
-	// session_guard.go); nil = the guard is off, which is every process not
-	// running under an AI agent (a human shell, CI, tests) and every one whose
-	// user config says `[session] guard = "off"`. Open wires
-	// internal/claudecode's registry when the environment says otherwise.
-	Sessions core.SessionRegistry
-	// Self identifies this process's session in that registry.
-	Self SessionRef
-	// Session is the user-level [session] section the guard runs under: the
-	// mode (refuse | warn — off never reaches guardRepos, it leaves Sessions
-	// nil) and the busy window. Per-machine, read by Open; the defaults
-	// otherwise.
-	Session config.GlobalSession
-	// The guard's per-process state: the registry is read once (sessionRead),
-	// self located (sessionSelf/sessionSelfOK), cwd→repo memoized
-	// (sessionRepos), idle clashes recorded for the CLI's warning
-	// (sessionWarn), and stand-down notes queued for stderr (sessionNotes).
-	sessionRead   bool
-	sessionSelf   core.Session
-	sessionSelfOK bool
-	sessionOthers []core.Session
-	sessionRepos  map[string]string
-	sessionWarn   []core.SessionClash
-	sessionNotes  []string
-	// notes are the one-line disclosures bound for stderr that are not errors
-	// and not session-guard stand-downs. Drained by TakeNotes.
+	// notes are the one-line disclosures bound for stderr that are not
+	// errors. Drained by TakeNotes.
 	notes []string
 	// writeNotes are the notes that say what a write DID (a priority relocated
 	// on a lane change, an explicit priority that landed on a tie). Each waits
 	// here, with the index it describes, until saveIndex writes that index:
 	// only then does it join notes. A write that is refused therefore reports
-	// no result — before this, a refused `set -s` printed "placed at the lane's
+	// no result — before this, a refused `set --lane` printed "placed at the lane's
 	// tail" ahead of its error (t-4pvs).
 	writeNotes []writeNote
 
@@ -175,14 +159,19 @@ type App struct {
 	// first index write, postWrite the index it last wrote (see saveIndex);
 	// both nil until a write. NewLintErrors compares the two.
 	preWrite, postWrite *core.Index
-	// preEpics / postEpics are the box twins (see saveEpic): the boxes as they
-	// stood before this process's first box write, and as it last left them.
+	// preEpics / postEpics are the epic twins (see saveEpic): the epics as they
+	// stood before this process's first epic write, and as it last left them.
 	preEpics, postEpics []core.Epic
 	epicsWritten        bool
 
 	// boardLock is the board lock while this process holds it (LockBoard);
 	// nil otherwise.
 	boardLock *dirlock.Lock
+
+	// claimNoted is the set of task ids this process already told its caller
+	// are held by someone else (noteForeignClaims): one line per task, however
+	// many times the index is saved.
+	claimNoted map[string]bool
 }
 
 // ctxSleep waits d during Sync's transient-retry backoff, returning early with
@@ -237,67 +226,17 @@ func Open(startDir string) (*App, error) {
 		// refusal off the port, which no other store needs.
 		a.Store.(*fsstore.Store).RefuseWrites(worktreeCopyErr("write", a.Dir, a.CopyOf))
 	}
-	a.DefaultLabel = res.DefaultLabel
 	a.DefaultRepo = res.DefaultRepo
 	a.AutoFilter = res.AutoFilter
 	a.AutoCommit = res.AutoCommit
 	a.ScopeWarnings = res.ScopeWarn
+	a.ScopeDeclared = res.ScopeDeclared
 	a.Source = res.Source
+	a.As = os.Getenv(EnvAs)
 	if res.DefaultRepo != "" {
 		a.BoardRepos = []string{res.DefaultRepo}
 	}
-	// The write guard is armed by the environment (under Claude Code every
-	// write is an AI write) and disarmed only by the user config's
-	// `[session] guard = "off"`: the one per-machine switch, read here so a
-	// human shell never pays for it. A missing registry dir is not an error —
-	// the registry read reports (and stands down on) whatever it finds.
-	if pid, id, ok := claudecode.Self(); ok {
-		a.Self = SessionRef{PID: pid, ID: id}
-		var notes []string
-		a.Session, notes = userSession()
-		a.sessionNotes = append(a.sessionNotes, notes...)
-		if a.Session.Guard != config.SessionGuardOff {
-			if dir, err := claudecode.DefaultDir(); err == nil {
-				a.Sessions = claudecode.Registry{Dir: dir}
-			}
-		}
-	}
 	return a, nil
-}
-
-// userSession reads the user config's [session] section for the guard. A
-// file that cannot be read is one stand-down note and the defaults (the
-// guard refuses as shipped), never an error: the board opened fine, and the
-// user-config discovery arm reports the broken file loudly when it is the one
-// resolving. Clamp warnings are not repeated here — `furrow lint` and
-// `furrow config path` surface them.
-func userSession() (config.GlobalSession, []string) {
-	path, err := globalConfigPath()
-	if err != nil {
-		return config.DefaultGlobalSession(), []string{fmt.Sprintf("session guard: cannot locate the user config (%v); running with its defaults", err)}
-	}
-	g, _, err := config.LoadGlobal(path)
-	if err != nil {
-		return config.DefaultGlobalSession(), []string{fmt.Sprintf("session guard: the user config cannot be read (%v); running with its defaults", err)}
-	}
-	return g.Session, nil
-}
-
-// DiscoverAliases returns the board config's [alias] table for the store
-// enclosing startDir, or nil (never an error) when there is no store or no
-// aliases — alias expansion must never break furrow where a real command would
-// have worked. It reads only the config file (no store/task load), so it is
-// cheap enough to run on every invocation before command dispatch.
-func DiscoverAliases(startDir string) map[string]string {
-	res, err := discover(startDir)
-	if err != nil {
-		return nil
-	}
-	cfg, _, err := config.Load(filepath.Join(res.Dir, "config.toml"))
-	if err != nil {
-		return nil
-	}
-	return cfg.Alias
 }
 
 func openAt(dir string) (*App, error) {
@@ -306,16 +245,17 @@ func openAt(dir string) (*App, error) {
 		return nil, core.Validationf("config", "%v", err)
 	}
 	st := fsstore.New(dir, cfg.Lanes, cfg.IDPrefix, cfg.EpicIDPrefix, cfg.IDWidth)
-	return &App{Store: st, Cfg: cfg, Clock: core.SystemClock(), Dir: dir, Warnings: warn, Loc: cfg.DueTimezone, Session: config.DefaultGlobalSession()}, nil
+	return &App{Store: st, Cfg: cfg, Clock: core.SystemClock(), Dir: dir, Warnings: warn, Loc: cfg.DueTimezone}, nil
 }
 
 // NewWithStore builds an App over an arbitrary Store (for tests / dry-runs).
 func NewWithStore(st Store, cfg *config.Config, clk core.Clock) *App {
-	return &App{Store: st, Cfg: cfg, Clock: clk, Loc: cfg.DueTimezone, Session: config.DefaultGlobalSession()}
+	return &App{Store: st, Cfg: cfg, Clock: clk, Loc: cfg.DueTimezone}
 }
 
 // load reads the index and canonicalizes it, so every read path sees tasks in
-// the same lane->priority->id order regardless of any hand-edit. The FIRST
+// the same lane->priority->id order regardless of any hand-edit, and settles
+// its claims, so a task's Claim is the one that holds now. The FIRST
 // load in this App's life is also kept as a copy (preWrite): it is the board
 // as it stood before any write this process makes, which NewLintErrors
 // compares against — taken here, every write reads the board once, where
@@ -326,6 +266,7 @@ func (a *App) load() (*core.Index, error) {
 		return nil, err
 	}
 	core.Canonicalize(idx, a.Cfg.Lanes)
+	a.settleClaims(idx)
 	if a.preWrite == nil {
 		a.preWrite = core.CloneIndex(idx)
 	}
@@ -337,7 +278,7 @@ func (a *App) load() (*core.Index, error) {
 // rather than per-command, because the per-command version is what drifted:
 // `check --add ""` was already exit 2 (t-fr3e) while `set --add-label ""` wrote
 // `"labels": [""]` into the shard at exit 0, and a CSV empty field
-// (`label --add "bug,"`, `add -l "a,"`) put a blank entry in EVERY list flag
+// (`set --add-label "bug,"`, `add -l "a,"`) put a blank entry in EVERY list flag
 // that splits on commas. A blank sorts first, so it also led every rendered
 // label list. Nothing dropped a value silently and nothing caught it later —
 // which is why this refuses at the door instead of filtering.
@@ -360,7 +301,7 @@ func cloneIntp(p *int) *int {
 	return &n
 }
 
-// matchAnyLane reports whether lane satisfies the -s filter. A comma splits the
+// matchAnyLane reports whether lane satisfies the --lane filter. A comma splits the
 // filter into an OR-set: an empty filter (or one that trims to no tokens) is no
 // constraint; otherwise lane must equal one of the trimmed, non-empty tokens.
 // Unknown tokens are rejected upstream (validateLaneFilter, called by
@@ -389,7 +330,7 @@ func matchAnyToken(filter string, hit func(tok string) bool) bool {
 }
 
 // unknownLaneErr is the shared "unknown lane" validation error. Every lane gate
-// (add -s, move, ls -s) returns it, so the message is identical and the
+// (add --lane, move, ls --lane) returns it, so the message is identical and the
 // configured lanes ride along in Candidates — an agent branches on the array
 // instead of regexing the prose, the same did-you-mean contract the repo path
 // already honors. id tags the offending task ("" when the lane came from a
@@ -404,11 +345,11 @@ func (a *App) unknownLaneErr(id, lane string) *core.Error {
 	}
 }
 
-// validateLaneFilter checks each comma token of a -s filter against the
+// validateLaneFilter checks each comma token of a --lane filter against the
 // configured lanes, returning unknownLaneErr on the first unknown token.
 // Empty/whitespace tokens are dropped (no constraint). Every read that exposes
-// -s (ls, stats, search) calls this first, so
-// this is its fail-fast guard: a lane is a closed vocabulary, so a typo'd -s
+// --lane (ls, stats, search) calls this first, so
+// this is its fail-fast guard: a lane is a closed vocabulary, so a typo'd --lane
 // must not silently return [] (clamp-don't-reject is a config-file policy, not
 // for an explicit CLI argument — that is symmetric with move/add). Labels stay
 // lenient by design (an open vocabulary), so matchAnyLabel is untouched.

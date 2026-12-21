@@ -24,10 +24,10 @@ func newMoveBoard(t *testing.T) moveBoard {
 	t.Helper()
 	b := moveBoard{a: newFSApp(t)}
 	for _, n := range []struct {
-		id     *string
-		status string
+		id   *string
+		lane string
 	}{{&b.archived, "done"}, {&b.stayArchived, "done"}, {&b.live, "done"}, {&b.stayLive, "backlog"}} {
-		tk, err := b.a.Add("thing", AddOpts{Status: n.status})
+		tk, err := b.a.Add("thing", AddOpts{Lane: n.lane})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,4 +163,9 @@ func TestLintFlagsADuplicateInTheArchive(t *testing.T) {
 			t.Errorf("shard-misnamed[%d] = %+v; want an error naming archive/%s", i, p, core.TaskPath(stem))
 		}
 	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

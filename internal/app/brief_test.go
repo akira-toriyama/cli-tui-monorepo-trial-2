@@ -22,16 +22,16 @@ func briefBoard(t *testing.T) (*App, map[string]string) {
 		ids[key] = tk.ID
 		return tk.ID
 	}
-	readyA := add("ready-a", "ready a", AddOpts{Status: "ready", Repos: []string{"o/r"}})
-	add("wip", "in progress", AddOpts{Status: "in-progress", Repos: []string{"o/r"}})
-	add("blocked", "blocked b", AddOpts{Status: "ready", Repos: []string{"o/r"}, Deps: []string{readyA}})
-	add("inbox", "inbox idea", AddOpts{Status: "inbox", Repos: []string{"o/r"}})
+	readyA := add("ready-a", "ready a", AddOpts{Lane: "ready", Repos: []string{"o/r"}})
+	add("wip", "in progress", AddOpts{Lane: "in-progress", Repos: []string{"o/r"}})
+	add("blocked", "blocked b", AddOpts{Lane: "ready", Repos: []string{"o/r"}, Deps: []string{readyA}})
+	add("inbox", "inbox idea", AddOpts{Lane: "inbox", Repos: []string{"o/r"}})
 	add("draft", "a draft", AddOpts{})
-	doneDep := add("done-dep", "finished", AddOpts{Status: "ready", Repos: []string{"o/r"}})
+	doneDep := add("done-dep", "finished", AddOpts{Lane: "ready", Repos: []string{"o/r"}})
 	if _, err := a.Done(doneDep); err != nil {
 		t.Fatal(err)
 	}
-	add("revisit-me", "waiting on finished", AddOpts{Status: "backlog", Repos: []string{"o/r"}, Deps: []string{doneDep}})
+	add("revisit-me", "waiting on finished", AddOpts{Lane: "backlog", Repos: []string{"o/r"}, Deps: []string{doneDep}})
 	return a, ids
 }
 
@@ -60,8 +60,10 @@ func TestBriefComposesTheSessionOrientRead(t *testing.T) {
 		t.Errorf("blocked_by = %v, want [%s]", b.Blocked[0].BlockedBy, ids["ready-a"])
 	}
 
-	if strings.Join(b.Revisit.DepDone, ",") != ids["revisit-me"] {
-		t.Errorf("revisit.dep_done = %v, want [%s]", b.Revisit.DepDone, ids["revisit-me"])
+	// A done dep is no nudge (it holds until the task closes): the summary
+	// leaves it to `furrow revisit`.
+	if !b.Revisit.Empty() {
+		t.Errorf("revisit = %+v, want empty: %s only has a done dep", b.Revisit, ids["revisit-me"])
 	}
 
 	if b.Drafts != 1 {
@@ -86,7 +88,7 @@ func TestBriefCapsNextWithoutHidingTheTotal(t *testing.T) {
 
 func TestBriefHonorsTheRepoScope(t *testing.T) {
 	a, ids := briefBoard(t)
-	other, err := a.Add("other repo ready", AddOpts{Status: "ready", Repos: []string{"x/y"}})
+	other, err := a.Add("other repo ready", AddOpts{Lane: "ready", Repos: []string{"x/y"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +103,7 @@ func TestBriefHonorsTheRepoScope(t *testing.T) {
 	if len(b.Blocked) != 0 {
 		t.Errorf("scoped blocked = %+v, want none (o/r tasks out of scope)", b.Blocked)
 	}
-	// A draft has no repo, so the count survives any scope (the ls --drafts rule).
+	// A draft has no repo, so the count survives any scope (the rule the drafts notes follow).
 	if b.Drafts != 1 {
 		t.Errorf("drafts = %d, want 1 under a scope too", b.Drafts)
 	}
@@ -110,10 +112,11 @@ func TestBriefHonorsTheRepoScope(t *testing.T) {
 
 // The epic header: EpicsDeclared distinguishes a non-participating board from
 // one where nothing is active, Active carries the scoped focus with its
-// roll-up, and the lint ride-along surfaces the epic-required errors the same
-// board now has.
+// roll-up, and the lint ride-along surfaces the epic-required errors a board
+// that requires an epic ([lint].epic_required) now has.
 func TestBriefCarriesTheEpicHeaderAndLintRideAlong(t *testing.T) {
 	a, ids := briefBoard(t)
+	a.Cfg.LintEpicRequired = true
 
 	b, err := a.Brief(QueryOpts{}, 3, 0)
 	if err != nil {
@@ -146,7 +149,7 @@ func TestBriefCarriesTheEpicHeaderAndLintRideAlong(t *testing.T) {
 		t.Fatalf("Brief: %v", err)
 	}
 	if !b.EpicsDeclared {
-		t.Error("EpicsDeclared must be true once a box exists")
+		t.Error("EpicsDeclared must be true once an epic exists")
 	}
 	if len(b.Active) != 1 || b.Active[0].Epic.ID != e.ID {
 		t.Fatalf("Active = %+v, want the one activated epic", b.Active)
@@ -161,7 +164,7 @@ func TestBriefCarriesTheEpicHeaderAndLintRideAlong(t *testing.T) {
 
 // TestBriefCollapsesQuietPinnedChannels: the pinned band lists only channels
 // with an OPEN member; the empty ones — a mandate inbox's healthy state —
-// collapse to PinnedQuiet, so a fleet of standing boxes is one count line, not
+// collapse to PinnedQuiet, so a fleet of standing epics is one count line, not
 // a band of inert headers, and nothing is hidden silently.
 func TestBriefCollapsesQuietPinnedChannels(t *testing.T) {
 	a, ids := briefBoard(t)
@@ -194,7 +197,7 @@ func TestBriefCollapsesQuietPinnedChannels(t *testing.T) {
 		t.Fatalf("Pinned = %+v, want only the channel with an open member", b.Pinned)
 	}
 	if b.PinnedQuiet != 1 {
-		t.Errorf("PinnedQuiet = %d, want 1 (the empty box, counted not listed)", b.PinnedQuiet)
+		t.Errorf("PinnedQuiet = %d, want 1 (the empty epic, counted not listed)", b.PinnedQuiet)
 	}
 
 	if _, err := a.Done(ids["ready-a"]); err != nil {
@@ -223,10 +226,10 @@ func TestBriefBlockedTotalSpansEveryOpenLane(t *testing.T) {
 		}
 		return tk.ID
 	}
-	gate := add("the gate", AddOpts{Status: "ready", Repos: []string{"o/r"}})
-	inBand := add("blocked in a next lane", AddOpts{Status: "ready", Repos: []string{"o/r"}, Deps: []string{gate}})
-	add("blocked in backlog", AddOpts{Status: "backlog", Repos: []string{"o/r"}, Deps: []string{gate}})
-	add("blocked but parked", AddOpts{Status: "icebox", Repos: []string{"o/r"}, Deps: []string{gate}})
+	gate := add("the gate", AddOpts{Lane: "ready", Repos: []string{"o/r"}})
+	inBand := add("blocked in a next lane", AddOpts{Lane: "ready", Repos: []string{"o/r"}, Deps: []string{gate}})
+	add("blocked in backlog", AddOpts{Lane: "backlog", Repos: []string{"o/r"}, Deps: []string{gate}})
+	add("blocked but parked", AddOpts{Lane: "icebox", Repos: []string{"o/r"}, Deps: []string{gate}})
 
 	b, err := a.Brief(QueryOpts{}, 3, 0)
 	if err != nil {
@@ -253,10 +256,10 @@ func TestBriefBlockedTotalKeepsTheReadScope(t *testing.T) {
 		}
 		return tk.ID
 	}
-	gate := add("the gate", AddOpts{Status: "ready", Repos: []string{"o/r"}})
-	add("blocked here", AddOpts{Status: "backlog", Repos: []string{"o/r"}, Deps: []string{gate}})
-	other := add("gate elsewhere", AddOpts{Status: "ready", Repos: []string{"o/other"}})
-	add("blocked elsewhere", AddOpts{Status: "backlog", Repos: []string{"o/other"}, Deps: []string{other}})
+	gate := add("the gate", AddOpts{Lane: "ready", Repos: []string{"o/r"}})
+	add("blocked here", AddOpts{Lane: "backlog", Repos: []string{"o/r"}, Deps: []string{gate}})
+	other := add("gate elsewhere", AddOpts{Lane: "ready", Repos: []string{"o/other"}})
+	add("blocked elsewhere", AddOpts{Lane: "backlog", Repos: []string{"o/other"}, Deps: []string{other}})
 
 	b, err := a.Brief(QueryOpts{Repo: "o/r"}, 3, 0)
 	if err != nil {

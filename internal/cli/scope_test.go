@@ -12,13 +12,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// queryCmd builds a throwaway command carrying the shared --label/--repo flags,
-// so a test can toggle whether each flag was "Changed".
+// queryCmd builds a throwaway command carrying the shared --label/--repo and
+// --all-repos flags, so a test can toggle whether each flag was "Changed".
 func queryCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
 	var label, repo string
 	cmd.Flags().StringVarP(&label, "label", "l", "", "")
 	cmd.Flags().StringVarP(&repo, "repo", "r", "", "")
+	cmd.Flags().Bool(allReposFlag, false, "")
 	return cmd
 }
 
@@ -67,19 +68,10 @@ func TestScopedQuery_ExplicitLabelKeepsScope(t *testing.T) {
 	}
 }
 
-// A board's literal label never read-filters: only DefaultRepo scopes.
-func TestScopedQuery_LiteralBoardLabelDoesNotScope(t *testing.T) {
+// --all-repos lifts the board scope: the whole board.
+func TestScopedQuery_AllReposLiftsTheScope(t *testing.T) {
 	cmd := queryCmd()
-	o, _ := scopedQuery(cmd, &app.App{DefaultLabel: "tracked", AutoFilter: true, Dir: "/b/.furrow"}, "", "", "")
-	if o.ScopeRepo != "" || o.Label != "" {
-		t.Errorf("scope = %q label = %q, want both empty (a literal label is add-time only)", o.ScopeRepo, o.Label)
-	}
-}
-
-// Scope control is -r only: -r "" escapes to the whole board.
-func TestScopedQuery_ExplicitEmptyRepoEscapes(t *testing.T) {
-	cmd := queryCmd()
-	_ = cmd.Flags().Set("repo", "") // Changed=true, value ""
+	_ = cmd.Flags().Set(allReposFlag, "true")
 	o, err := scopedQuery(cmd, &app.App{DefaultRepo: "me/chord", AutoFilter: true, Dir: "/b/.furrow"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +130,7 @@ func pointerRepoLayout(t *testing.T) (scoped, board *app.App) {
 // stays pure data, and NO scope banner appears on stdout or stderr.
 func TestLs_PointerScopesSilently(t *testing.T) {
 	a, _ := pointerRepoLayout(t)
-	// Seeded via the pointer: withBoardRepo attaches me/demo.
+	// Seeded via the pointer: placeAdd attaches me/demo.
 	if _, err := a.Add("hello from repo", app.AddOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +153,7 @@ func TestLs_PointerScopesSilently(t *testing.T) {
 // TestLs_TagFilterANDsWithScope pins the -l/-r orthogonality end to end: on a
 // repo-scoped board, `ls -l tag` returns ONLY the in-scope tasks carrying the
 // tag — the explicit -l neither clears the scope nor leaks the other repo's
-// tagged task. And `-r ""` escapes to the whole board.
+// tagged task. And `--all-repos` escapes to the whole board.
 func TestLs_TagFilterANDsWithScope(t *testing.T) {
 	a, cboard := pointerRepoLayout(t)
 	// Out-of-scope task that CARRIES the tag (seeded board-side, so the pointer
@@ -187,10 +179,10 @@ func TestLs_TagFilterANDsWithScope(t *testing.T) {
 		t.Errorf("-l tag must still filter by the tag:\n%s", got)
 	}
 
-	whole, _ := mustSplit(t, "ls", "-r", "")
+	whole, _ := mustSplit(t, "ls", "--all-repos")
 	for _, want := range []string{"only on board", "other tagged", "in scope tagged", "in scope plain"} {
 		if !strings.Contains(whole, want) {
-			t.Errorf("-r '' should show the whole board (missing %q):\n%s", want, whole)
+			t.Errorf("--all-repos should show the whole board (missing %q):\n%s", want, whole)
 		}
 	}
 }
@@ -210,15 +202,16 @@ func TestLs_ScopeHidesDraftsHint(t *testing.T) {
 	if strings.Contains(so, "a draft") {
 		t.Errorf("a draft must be hidden from the scoped read:\n%s", so)
 	}
-	if !strings.Contains(se, "draft(s) hidden") || !strings.Contains(se, "--drafts") {
+	if !strings.Contains(se, "draft(s) hidden — "+lsDraftsRemedy+draftRepoRemedy+"\n") {
 		t.Errorf("stderr should hint at the hidden draft, got:\n%s", se)
 	}
-	so, se = mustSplit(t, "ls", "--drafts")
-	if !strings.Contains(so, "a draft") {
-		t.Errorf("--drafts should list the draft:\n%s", so)
+	// The read the note names lists the draft, and hides nothing.
+	so, se = mustSplit(t, strings.Fields(strings.TrimPrefix(lsDraftsRemedy, "furrow "))...)
+	if !strings.Contains(so, "a draft") || strings.Contains(so, "in scope") {
+		t.Errorf("%s should list the draft alone:\n%s", lsDraftsRemedy, so)
 	}
 	if strings.Contains(se, "draft(s) hidden") {
-		t.Errorf("--drafts must not re-hint, stderr:\n%s", se)
+		t.Errorf("%s must not re-hint, stderr:\n%s", lsDraftsRemedy, se)
 	}
 }
 
@@ -230,6 +223,7 @@ func sweepCmd() (*cobra.Command, *[]string) {
 	cmd := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
 	var repos []string
 	cmd.Flags().StringSliceVarP(&repos, "repo", "r", nil, "")
+	cmd.Flags().Bool(allReposFlag, false, "")
 	return cmd, &repos
 }
 
@@ -262,12 +256,12 @@ func TestSweepRepos_AutoFilterFalseSweepsWholeBoard(t *testing.T) {
 	}
 }
 
-// An explicit -r "" is how a read asks for the whole board; the sweep keeps that
-// meaning, so folding every repo's aged done stays possible — but it must now be
+// --all-repos is how a read asks for the whole board; the sweep keeps that
+// meaning, so folding every repo's aged done stays possible — but it must be
 // TYPED. The widest blast radius costs the most keystrokes, not the fewest.
-func TestSweepRepos_ExplicitEmptyRepoSweepsWholeBoard(t *testing.T) {
+func TestSweepRepos_AllReposSweepsWholeBoard(t *testing.T) {
 	cmd, args := sweepCmd()
-	if err := cmd.Flags().Set("repo", ""); err != nil {
+	if err := cmd.Flags().Set(allReposFlag, "true"); err != nil {
 		t.Fatal(err)
 	}
 	repos, err := sweepRepos(cmd, &app.App{DefaultRepo: "me/chord", AutoFilter: true, Dir: "/b/.furrow"}, *args)
@@ -275,7 +269,7 @@ func TestSweepRepos_ExplicitEmptyRepoSweepsWholeBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(repos) != 0 {
-		t.Errorf("sweep repos = %v, want none (-r '' = the whole board, explicitly asked for)", repos)
+		t.Errorf("sweep repos = %v, want none (--all-repos = the whole board, explicitly asked for)", repos)
 	}
 }
 

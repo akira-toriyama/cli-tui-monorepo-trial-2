@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
@@ -16,7 +15,7 @@ import (
 // produced by the code under test.
 const preV7Epic = `{
   "id": "e-0007",
-  "title": "an old box",
+  "title": "an old epic",
   "goal": "",
   "active": false,
   "labels": [
@@ -88,38 +87,29 @@ func TestStaleEpicShards(t *testing.T) {
 	}
 }
 
-// The repos/ twin: a record written before `last_agent_reviewed` existed is
-// stale and named by owner/repo; one the marshaller wrote is not.
-func TestStaleRepoShards(t *testing.T) {
-	s, root := epicStore(t)
-	if got, err := s.StaleRepoShards(); err != nil || got != nil {
-		t.Fatalf("no repos/: got %v, %v; want nil, nil", got, err)
-	}
-	if err := s.Save(&core.Index{Tasks: []core.Task{}}); err != nil {
+// Load and the epic loads name the shard that does not parse, as
+// StaleEpicShards does: core's decoder sees bytes, and its error alone says
+// "task shard is not valid JSON" for whichever of the board's files it was.
+func TestLoadNamesTheShardThatDoesNotParse(t *testing.T) {
+	root := t.TempDir()
+	s := New(root, lanes, "t-", "e-", 4)
+	if err := s.Save(&core.Index{Tasks: []core.Task{mkTask("t-good", "fine", "ready", 100)}}); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 6, 20, 1, 2, 3, 0, time.UTC)
-	if err := s.SaveRepo(&core.RepoRecord{Repo: "o/fresh", LastReviewed: &at}); err != nil {
-		t.Fatal(err)
-	}
-	old := "{\n  \"repo\": \"o/old\",\n  \"last_reviewed\": \"2026-06-20T01:02:03Z\"\n}\n"
-	writeShard(t, filepath.Join(root, "repos", core.RepoStem("o/old")+".json"), old)
-	writeShard(t, filepath.Join(root, "repos", core.RepoStem("o/elsewhere")+".json"), old)
+	writeShard(t, filepath.Join(root, "tasks", "t-torn.json"), "<<<<<<< HEAD\n{}\n")
+	writeShard(t, filepath.Join(root, "epics", "e-torn.json"), "{")
 
-	got, err := s.StaleRepoShards()
-	if err != nil {
-		t.Fatal(err)
+	check := func(name string, err error, where, subject string) {
+		t.Helper()
+		ce := core.AsError(err)
+		if ce == nil || ce.Kind != core.KindValidation || ce.Subject != subject || !strings.HasPrefix(ce.Msg, where+": ") {
+			t.Errorf("%s: want a validation error about %s leading with %q, got %+v", name, subject, where+": ", err)
+		}
 	}
-	if want := []string{"o/old"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("stale = %v, want %v", got, want)
-	}
-
-	writeShard(t, filepath.Join(root, "repos", "o__torn.json"), "{")
-	_, err = s.StaleRepoShards()
-	if err == nil {
-		t.Fatal("an unparsable repo shard must fail the listing")
-	}
-	if want := "repos/o__torn.json: "; !strings.HasPrefix(err.Error(), want) {
-		t.Errorf("the error must lead with the store-relative shard path (%s): %v", want, err)
-	}
+	_, err := s.Load()
+	check("Load", err, "tasks/t-torn.json", "t-torn")
+	_, err = s.LoadEpics()
+	check("LoadEpics", err, "epics/e-torn.json", "e-torn")
+	_, _, err = s.LoadEpic("e-torn")
+	check("LoadEpic", err, "epics/e-torn.json", "e-torn")
 }

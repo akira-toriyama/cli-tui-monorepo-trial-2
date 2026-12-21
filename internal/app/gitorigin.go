@@ -23,17 +23,28 @@ import (
 // literal that is not owner/repo-shaped is ignored with a warning
 // (clamp-don't-reject; the bare-name invariant holds at the entrance, the
 // `furrow lint` shape warn is only a backstop).
-func deriveScopeRepo(mode, startDir string) (repo string, warn []string) {
+//
+// declare is the arm's own way to name the repo where the scope is declared
+// ("" = the arm has no file to edit: FURROW_BOARD). A failed "auto" names all
+// the exits — per task, the checkout's origin, the declaration — because -r
+// alone left every later add drafting (t-368k).
+func deriveScopeRepo(mode, startDir, declare string) (repo string, warn []string) {
+	exits := func(first ...string) string {
+		if declare != "" {
+			first = append(first, declare)
+		}
+		return orJoin(first)
+	}
 	switch mode {
 	case "auto":
 		dir, ok := nearestGitDir(startDir)
 		if !ok {
-			return "", []string{"furrow: board active but no enclosing git repo; no repo scope (new tasks are drafts; use -r to attach)"}
+			return "", []string{"furrow: board active but no enclosing git repo; no repo scope, so new tasks are drafts — " + exits("pass -r <owner/repo>")}
 		}
 		if r, ok := repoOfGitDir(dir); ok {
 			return r, nil
 		}
-		return "", []string{fmt.Sprintf("furrow: cannot derive owner/repo for %s (no usable origin URL or ghq-style path); new tasks are drafts (use -r to attach)", dir)}
+		return "", []string{fmt.Sprintf("furrow: cannot derive owner/repo for %s (no usable origin URL or ghq-style path); new tasks are drafts — %s", dir, exits("pass -r <owner/repo>", "give the checkout an origin remote"))}
 	case "":
 		return "", nil
 	default:
@@ -42,17 +53,6 @@ func deriveScopeRepo(mode, startDir string) (repo string, warn []string) {
 		}
 		return "", []string{fmt.Sprintf("furrow: board repo %q is not owner/repo-shaped; ignoring it (use \"auto\", \"\", or owner/repo)", mode)}
 	}
-}
-
-// repoForDir is the whole derivation for an arbitrary directory — the nearest
-// enclosing checkout's owner/repo, or ok=false — shared by the "auto" scope
-// arm and the session guard (another session's cwd → the repo it occupies).
-func repoForDir(dir string) (string, bool) {
-	gd, ok := nearestGitDir(dir)
-	if !ok {
-		return "", false
-	}
-	return repoOfGitDir(gd)
 }
 
 // repoOfGitDir derives owner/repo for a directory that IS a checkout root:
@@ -230,20 +230,24 @@ func parseGitURL(u string) (string, bool) {
 	return path, true
 }
 
-// ghqRepo derives owner/repo from a ghq-style path: a host-like component
-// followed by <owner>/<repo> anywhere in repoDir (e.g.
-// ~/src/github.com/me/proj). The match closest to the repo wins. This is the
-// fallback for a checkout with no usable origin (typically a repo not pushed
-// yet), keeping the owner/repo invariant without a network guess.
+// ghqRepo derives owner/repo from a ghq-style path: <host>/<owner>/<repo>
+// with <repo> the checkout itself (e.g. ~/src/github.com/me/proj). This is
+// the fallback for a checkout with no usable origin (typically a repo not
+// pushed yet), keeping the owner/repo invariant without a network guess.
+//
+// The host is looked for in ONE place, two levels above the checkout. It used
+// to be looked for at every ancestor, and the pair after the nearest dotted
+// one was returned whatever it named: …/x.y/ws/me/lo filed its tasks under
+// "ws/me", two directories that are not the checkout, with no warning — and
+// any dotted ancestor does it, a `mktemp -d` directory included (t-368k).
 func ghqRepo(repoDir string) (string, bool) {
 	parts := strings.Split(filepath.ToSlash(filepath.Clean(repoDir)), "/")
-	for i := len(parts) - 3; i >= 0; i-- {
-		if !hostLikeRe.MatchString(parts[i]) {
-			continue
-		}
-		if cand := parts[i+1] + "/" + parts[i+2]; core.IsRepoShaped(cand) {
-			return cand, true
-		}
+	n := len(parts)
+	if n < 3 || !hostLikeRe.MatchString(parts[n-3]) {
+		return "", false
+	}
+	if cand := parts[n-2] + "/" + parts[n-1]; core.IsRepoShaped(cand) {
+		return cand, true
 	}
 	return "", false
 }

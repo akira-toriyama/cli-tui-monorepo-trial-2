@@ -96,7 +96,7 @@ func dayStart(y int, mo time.Month, d int, loc *time.Location) time.Time {
 // 20th"), and lint, brief and recur all classify them there. Rendered in the
 // viewer's zone instead, the same stamp prints a different DATE: `show` put
 // "(today)" beside tomorrow, and `ls` disagreed with the `lint` line about the
-// same task. Event instants (created/updated/closed/reviewed, a commit time) are
+// same task. Event instants (created/updated/closed, a commit time) are
 // NOT calendar-bound and stay in the viewer's zone, where they line up with git
 // log.
 func (a *App) Calendar() *time.Location { return a.loc() }
@@ -161,7 +161,7 @@ func parseDueInstant(s string, now time.Time, loc *time.Location) (time.Time, er
 	}
 	if t, err := time.Parse(dueDateLayout, s); err == nil {
 		// The END of the day, not its start (see the doc comment). 23:59:59 is the
-		// last whole second furrow ever stamps — the same convention `ls --until`
+		// last whole second furrow ever stamps — the same convention `stats --until`
 		// and the `-q` date bounds already use for a bare day.
 		//
 		// Built as a WALL-CLOCK 23:59:59, not midnight + 24h - 1s: a DST day is 23
@@ -377,7 +377,7 @@ func (a *App) DueDisplayState(t *core.Task) string {
 	if t.Due == nil {
 		return core.DueNone
 	}
-	if a.dueSkipLanes()[t.Status] {
+	if a.dueSkipLanes()[t.Lane] {
 		return core.DueLater
 	}
 	return core.DueStateOf(t, a.Clock.Now(), a.loc())
@@ -449,7 +449,7 @@ func (a *App) dueIn(idx *core.Index, o QueryOpts) DueSummary {
 	var sum DueSummary
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if t.Due == nil || skip[t.Status] || !o.matchRevisit(t) {
+		if t.Due == nil || skip[t.Lane] || !o.matchRevisit(t) {
 			continue
 		}
 		state := core.DueStateOf(t, now, loc)

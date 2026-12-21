@@ -1,7 +1,7 @@
 // The {before, after, changed} envelope every task mutation prints, and the
 // field comparison that computes `changed`. A new persisted Task field must
 // be added to changedFields, or `changed` silently omits it — the shard-fields
-// golden does not see this file.
+// golden does not see this file, so TestChangedNamesEveryPersistedField does.
 
 package cli
 
@@ -49,7 +49,7 @@ func mutationEnvelope(before, after *core.Task, extra map[string]any) map[string
 
 // envelope is the {before, after, changed} shape every mutation's --json
 // carries, plus the caller's extras — assembled ONCE, so a key added to the
-// envelope is added for tasks and boxes alike (t-3tq4).
+// envelope is added for tasks and epics alike (t-3tq4).
 func envelope(before, after any, changed []string, extra map[string]any) map[string]any {
 	m := map[string]any{
 		"before":  before,
@@ -67,6 +67,13 @@ func envelope(before, after any, changed []string, extra map[string]any) map[str
 // explicit CLI arg deserves a signal — clamp-don't-reject is a config-file
 // policy, not for a typed command argument (t-abj3). stdout stays pure.
 func warnClamp(field string, requested, stored *int) {
+	warnClampAt("", field, requested, stored)
+}
+
+// warnClampAt is warnClamp for an estimate that came from a bulk input: where
+// leads the note with the coordinate the caller finds it by ("--batch line 3:
+// "), as that input's own errors do.
+func warnClampAt(where, field string, requested, stored *int) {
 	if requested == nil || (*requested >= core.EstimateMin && *requested <= core.EstimateMax) {
 		return
 	}
@@ -74,13 +81,22 @@ func warnClamp(field string, requested, stored *int) {
 	if stored != nil {
 		s = *stored
 	}
-	fmt.Fprintf(errOut, "note: %s %d clamped to %d (valid range %d..%d)\n", field, *requested, s, core.EstimateMin, core.EstimateMax)
+	fmt.Fprintf(errOut, "note: %s%s %d clamped to %d (valid range %d..%d)\n", where, field, *requested, s, core.EstimateMin, core.EstimateMax)
 }
 
-// clampEntry returns the {requested, stored} envelope entry when an explicit
-// estimate was clamped, else nil — the machine-readable twin of warnClamp for
-// the mutation's --json/--ndjson `clamped` field.
-func clampEntry(requested, stored *int) map[string]any {
+// clampedView is one entry of a mutation's `clamped` array: the field whose
+// explicit estimate was out of range, what was asked and what was stored. An
+// array of {field, …} rather than an object keyed by the field's name, so
+// `value` and `effort` stay what they are everywhere else — the number.
+type clampedView struct {
+	Field     string `json:"field"`
+	Requested int    `json:"requested"`
+	Stored    int    `json:"stored"`
+}
+
+// clampEntry returns field's `clamped` entry when its explicit estimate was
+// clamped, else nil — the machine-readable twin of warnClamp.
+func clampEntry(field string, requested, stored *int) *clampedView {
 	if requested == nil || (*requested >= core.EstimateMin && *requested <= core.EstimateMax) {
 		return nil
 	}
@@ -88,12 +104,12 @@ func clampEntry(requested, stored *int) map[string]any {
 	if stored != nil {
 		s = *stored
 	}
-	return map[string]any{"requested": *requested, "stored": s}
+	return &clampedView{Field: field, Requested: *requested, Stored: s}
 }
 
 // changedFields lists the task fields that differ between before and after
 // (json field names), so an agent need not diff the two objects itself. The
-// `updated` stamp and the immutable `created`/`body` are omitted — `updated`
+// `updated` stamp and the immutable `created` are omitted — `updated`
 // because it is derived: it moves exactly when this list is non-empty (or when
 // the write was prose, which `changed` deliberately does not track), so
 // reporting it would only ever restate the answer.
@@ -103,8 +119,8 @@ func changedFields(before, after *core.Task) []string {
 	if before == nil {
 		return ch
 	}
-	if before.Status != after.Status {
-		ch = append(ch, "status")
+	if before.Lane != after.Lane {
+		ch = append(ch, "lane")
 	}
 	if before.Priority != after.Priority {
 		ch = append(ch, "priority")
@@ -139,9 +155,6 @@ func changedFields(before, after *core.Task) []string {
 	if !timeEq(before.Closed, after.Closed) {
 		ch = append(ch, "closed")
 	}
-	if !timeEq(before.Reviewed, after.Reviewed) {
-		ch = append(ch, "reviewed")
-	}
 	if !timeEq(before.Due, after.Due) {
 		ch = append(ch, "due")
 	}
@@ -153,8 +166,14 @@ func changedFields(before, after *core.Task) []string {
 	if !timeEq(before.RepeatAnchor, after.RepeatAnchor) {
 		ch = append(ch, "repeat_anchor")
 	}
-	if before.Anchor != after.Anchor {
-		ch = append(ch, "anchor")
+	if before.Follows != after.Follows {
+		ch = append(ch, "follows")
+	}
+	if before.AssigneeRepo != after.AssigneeRepo {
+		ch = append(ch, "assignee_repo")
+	}
+	if !claimEq(before.Claim, after.Claim) {
+		ch = append(ch, "claim")
 	}
 	return ch
 }
@@ -199,6 +218,14 @@ func timeEq(a, b *time.Time) bool {
 		return a == b
 	}
 	return a.Equal(*b)
+}
+
+// claimEq compares two optional claims: both nil is equal; one nil is not.
+func claimEq(a, b *core.Claim) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.By == b.By && a.Until.Equal(b.Until)
 }
 
 // atoiArg parses a CLI integer argument into a validation error on failure.

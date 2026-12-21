@@ -1,12 +1,12 @@
 #!/bin/sh
-# check-publish-step.sh — runs sync-task-status.yml's "Apply SetStatus-task
-# directives" and "Commit and push status changes" step scripts, byte for
+# check-publish-step.sh — runs sync-task-lane.yml's "Apply SetLane-task
+# directives" and "Commit and push lane changes" step scripts, byte for
 # byte, the way the runner starts them (`bash -e`), as two jobs writing one
 # scratch tracker: two clones of one bare remote, a BUILT furrow.
 #
 # The two jobs are two PRs that name the same task and merge seconds apart.
 # Each job applies its footer to the checkout it made, and the later push
-# stops on the task's `status`: `furrow sync` aborts with the terminal
+# stops on the task's `lane`: `furrow sync` aborts with the terminal
 # sync-conflict, since it cannot know which side is right. The publish step
 # can, and applies the PR's directives again on the other job's board. Before
 # it did, the later job failed and the task kept the lane of whichever job
@@ -30,7 +30,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 BIN="${FURROW_BIN:?set FURROW_BIN to the built furrow binary}"
-wf=.github/workflows/sync-task-status.yml
+wf=.github/workflows/sync-task-lane.yml
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -47,7 +47,6 @@ ln -s "$BIN" "$work/real/furrow"
 # `rebase -x` command: with those variables left set, every git below would
 # write to the repository this guard was started from, not to the scratch one.
 export XDG_CONFIG_HOME="$work/xdg"
-unset CLAUDECODE
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 : > "$work/gitconfig"
@@ -93,8 +92,8 @@ extract_step() {
     exit 1
   }
 }
-extract_step "Apply SetStatus-task directives" "$work/apply.sh"
-extract_step "Commit and push status changes" "$work/publish.sh"
+extract_step "Apply SetLane-task directives" "$work/apply.sh"
+extract_step "Commit and push lane changes" "$work/publish.sh"
 if grep -qE '^(    )?defaults:' "$wf"; then
   echo "✖ $wf now carries a defaults: block, which can replace the shell the steps start in — this guard assumes the runner's default, \`bash -e\`" >&2
   exit 1
@@ -196,7 +195,7 @@ die() {
 
 # The tracker as the next reader finds it.
 final() { git clone -q "$t/remote.git" "$t/final"; }
-lane() { sed -n 's/.*"status": "\([^"]*\)".*/\1/p' "$t/final/.furrow/tasks/$1.json"; }
+lane() { sed -n 's/.*"lane": "\([^"]*\)".*/\1/p' "$t/final/.furrow/tasks/$1.json"; }
 # $1 = what ran, for the message.
 want_done_with_both_refs() {
   final
@@ -217,12 +216,12 @@ for first in A B; do
   second=B
   [ "$first" = A ] || second=A
   new_tracker
-  seed_task "two PRs, one task" -s in-progress
+  seed_task "two PRs, one task" --lane in-progress
   publish_seed
   checkout A
   checkout B
-  apply A "SetStatus-task: $id done" "guard-a#1" || die "job A's Apply step failed"
-  apply B "SetStatus-task: $id backlog" "guard-b#2" || die "job B's Apply step failed"
+  apply A "SetLane-task: $id done" "guard-a#1" || die "job A's Apply step failed"
+  apply B "SetLane-task: $id backlog" "guard-b#2" || die "job B's Apply step failed"
   for j in "$first" "$second"; do
     ref="guard-a#1"
     [ "$j" = A ] || ref="guard-b#2"
@@ -238,13 +237,13 @@ done
 # 3: the two jobs whole, at once. Whichever interleaving the machine gives,
 # both succeed and the lane is the same.
 new_tracker
-seed_task "two PRs at once" -s in-progress
+seed_task "two PRs at once" --lane in-progress
 publish_seed
 checkout A
 checkout B
-( apply A "SetStatus-task: $id done" "guard-a#1" && publish A "guard-a#1" ) &
+( apply A "SetLane-task: $id done" "guard-a#1" && publish A "guard-a#1" ) &
 pid_a=$!
-( apply B "SetStatus-task: $id backlog" "guard-b#2" && publish B "guard-b#2" ) &
+( apply B "SetLane-task: $id backlog" "guard-b#2" && publish B "guard-b#2" ) &
 pid_b=$!
 rc_a=0
 rc_b=0
@@ -258,12 +257,12 @@ want_done_with_both_refs "two jobs at once"
 # rebase as a forked series. The second job's round applies to a task that
 # is already closed, so its own occurrence is never published.
 new_tracker
-seed_task "weekly chore" -s in-progress --due +7d --repeat weekly
+seed_task "weekly chore" --lane in-progress --due +7d --repeat weekly
 publish_seed
 checkout A
 checkout B
-apply A "SetStatus-task: $id done" "guard-a#1" || die "job A's Apply step failed"
-apply B "SetStatus-task: $id done" "guard-b#2" || die "job B's Apply step failed"
+apply A "SetLane-task: $id done" "guard-a#1" || die "job A's Apply step failed"
+apply B "SetLane-task: $id done" "guard-b#2" || die "job B's Apply step failed"
 publish A "guard-a#1" || die "job A's publish step failed on a repeating task"
 rc=0
 publish B "guard-b#2" || rc=$?
@@ -279,13 +278,13 @@ count="$(find "$t/final/.furrow/tasks" -name '*.json' | wc -l | tr -d ' ')"
 # and must hand the failed directive to the comment steps: the Apply step's
 # report, which found both tasks, describes a commit that is gone.
 new_tracker
-seed_task "removed by another writer" -s ready
+seed_task "removed by another writer" --lane ready
 gone="$id"
-seed_task "still there" -s ready
+seed_task "still there" --lane ready
 publish_seed
 checkout A
-apply A "SetStatus-task: $gone in-progress
-SetStatus-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
+apply A "SetLane-task: $gone in-progress
+SetLane-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
 grep -qx 'code=0' "$t/A.applied" || die "a directive failing in the second round: the first round was to succeed, and did not"
 other_writer "furrow rm $gone --yes"
 rc=0
@@ -301,10 +300,10 @@ final
 # leaves a board this furrow cannot read, so `furrow apply` fails with no
 # report: nothing can be published, and the write is lost under apply's kind.
 new_tracker
-seed_task "board raised by another writer" -s ready
+seed_task "board raised by another writer" --lane ready
 publish_seed
 checkout A
-apply A "SetStatus-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
+apply A "SetLane-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
 other_writer "furrow move $id backlog
 sed 's/\"schema_version\": [0-9]*/\"schema_version\": 999/' .furrow/meta.json > meta.tmp && mv meta.tmp .furrow/meta.json"
 rc=0
@@ -316,12 +315,12 @@ want_lost A "a second round that cannot report" schema-too-new
 # writer moves the task again, so no round can publish; the step gives up
 # after three and reports the write lost, as it did after one.
 new_tracker
-seed_task "contended" -s ready
+seed_task "contended" --lane ready
 publish_seed
 checkout A
-apply A "SetStatus-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
+apply A "SetLane-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
 other_writer "to=backlog
-grep -q '\"status\": \"backlog\"' .furrow/tasks/$id.json && to=ready
+grep -q '\"lane\": \"backlog\"' .furrow/tasks/$id.json && to=ready
 furrow move $id \$to" again
 rc=0
 publish A "guard-a#1" || rc=$?
@@ -336,10 +335,10 @@ grep -q "^paths=.*tasks/$id.json" "$t/A.published" || die "a write lost after th
 # hook refuses, which no second round can change, and the checkout still has
 # the upstream a second round would reset to: one attempt, reported lost.
 new_tracker
-seed_task "push refused" -s ready
+seed_task "push refused" --lane ready
 publish_seed
 checkout A
-apply A "SetStatus-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
+apply A "SetLane-task: $id in-progress" "guard-a#1" || die "job A's Apply step failed"
 printf '#!/bin/sh\nexit 1\n' > "$t/A/.git/hooks/pre-push"
 chmod +x "$t/A/.git/hooks/pre-push"
 rc=0

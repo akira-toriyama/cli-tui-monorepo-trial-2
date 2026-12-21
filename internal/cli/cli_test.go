@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,13 +35,14 @@ func execCLI(t *testing.T, stdin string, args ...string) (fe *core.Error, stdout
 
 	root := newRootCmd()
 	root.SetArgs(args)
+	commandLine = args // as Execute records os.Args
 	root.SetOut(&outBuf)
 	root.SetErr(&errBuf)
 	root.SetIn(strings.NewReader(stdin))
 	err := root.Execute()
 	defer releaseBoardLock() // as Execute does: after classifyFailure's reads
 	if err != nil {
-		// classifyFailure writes the session guard's notes to errOut, so it must
+		// classifyFailure writes the queued notes to errOut, so it must
 		// run before the buffers are read.
 		fe = classifyFailure(err)
 	}
@@ -175,7 +177,7 @@ func addTask(t *testing.T, args ...string) string {
 func TestCLIAddLsShow(t *testing.T) {
 	initStore(t)
 
-	id := addTask(t, "first task", "-s", "ready")
+	id := addTask(t, "first task", "--lane", "ready")
 	out, code := run(t, "ls", "--json")
 	if code != 0 {
 		t.Fatalf("ls exit = %d", code)
@@ -200,7 +202,7 @@ func TestCLINotFoundExit1(t *testing.T) {
 
 func TestCLIBadUsageExit2(t *testing.T) {
 	initStore(t)
-	_, code := run(t, "add", "x", "-s", "ghost")
+	_, code := run(t, "add", "x", "--lane", "ghost")
 	if code != int(core.CodeValidation) {
 		t.Errorf("unknown lane should exit 2, got %d", code)
 	}
@@ -298,7 +300,7 @@ func TestCLIBoard(t *testing.T) {
 // apply report, and the lint problem stream.
 func TestCLINDJSONEverywhere(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "task one", "-s", "ready")
+	id := addTask(t, "task one", "--lane", "ready")
 
 	// compactLine asserts out's first line parses as JSON and carries no 2-space
 	// indent (i.e. it is the compact form, not the pretty --json form).
@@ -329,7 +331,7 @@ func TestCLINDJSONEverywhere(t *testing.T) {
 	}
 
 	// add --ndjson -> the created task as one compact line.
-	out, _ = run(t, "--ndjson", "add", "task two", "-s", "ready")
+	out, _ = run(t, "--ndjson", "add", "task two", "--lane", "ready")
 	compactLine("add", out)
 
 	// version --ndjson -> the version block, one compact line.
@@ -337,7 +339,7 @@ func TestCLINDJSONEverywhere(t *testing.T) {
 	compactLine("version", out)
 
 	// apply --ndjson -> the {on, ref, outcomes} report on one compact line.
-	out, _ = runIn(t, "SetStatus-task: "+id+" done\n", "--ndjson", "apply", "--on", "merge")
+	out, _ = runIn(t, "SetLane-task: "+id+" done\n", "--ndjson", "apply", "--on", "merge")
 	compactLine("apply", out)
 	if !strings.Contains(out, `"outcomes":`) {
 		t.Errorf("apply --ndjson should carry the outcomes array:\n%s", out)
@@ -353,102 +355,52 @@ func TestCLINDJSONEverywhere(t *testing.T) {
 }
 
 // TestCLIClampSignal pins t-abj3 (d): an out-of-range value/effort is clamped to
-// 1..5 AND signaled — a `clamped` key in the --json envelope; an in-range value
-// carries no such key.
+// 1..5 AND signaled — a stderr note and a `clamped` key in each --json
+// envelope, whatever the arity; an in-range value carries no such key. `set`
+// is the one command that writes an estimate after `add` (t-gcj5), so the
+// signal lives or dies here.
 func TestCLIClampSignal(t *testing.T) {
 	initStore(t)
 	id := addTask(t, "x")
+	other := addTask(t, "y")
 
-	out, code := run(t, "--json", "value", id, "9")
+	res := setOne(t, id, "--value", "9", "--effort", "0")
+	if res.After.Value == nil || *res.After.Value != 5 || res.After.Effort == nil || *res.After.Effort != 1 {
+		t.Errorf("value 9 / effort 0 should clamp to 5 / 1, got %v / %v", res.After.Value, res.After.Effort)
+	}
+	want := []clampedView{{Field: "value", Requested: 9, Stored: 5}, {Field: "effort", Requested: 0, Stored: 1}}
+	if !slices.Equal(res.Clamped, want) {
+		t.Errorf("clamped = %+v, want %+v", res.Clamped, want)
+	}
+
+	// Several ids: every envelope carries it, and the stderr note prints once.
+	stdout, stderr, code := runSplit(t, "--json", "set", id, other, "--value", "7")
 	if code != 0 {
-		t.Fatalf("value exit %d:\n%s", code, out)
+		t.Fatalf("set exit %d:\n%s\n%s", code, stdout, stderr)
 	}
-	var res struct {
-		After struct {
-			Value int `json:"value"`
-		} `json:"after"`
-		Clamped map[string]struct {
-			Requested int `json:"requested"`
-			Stored    int `json:"stored"`
-		} `json:"clamped"`
+	var envs []setEnvelope
+	if err := json.Unmarshal([]byte(stdout), &envs); err != nil || len(envs) != 2 {
+		t.Fatalf("want two envelopes: %v\n%s", err, stdout)
 	}
-	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		t.Fatalf("parse value --json: %v\n%s", err, out)
+	for _, e := range envs {
+		if !slices.Equal(e.Clamped, []clampedView{{Field: "value", Requested: 7, Stored: 5}}) {
+			t.Errorf("%s: clamped = %+v, want value 7 -> 5", e.After.ID, e.Clamped)
+		}
 	}
-	if res.After.Value != 5 {
-		t.Errorf("value 9 should clamp to 5, got %d", res.After.Value)
-	}
-	if res.Clamped["value"].Requested != 9 || res.Clamped["value"].Stored != 5 {
-		t.Errorf("clamped signal missing/wrong: %+v", res.Clamped)
+	if n := strings.Count(stderr, "value 7 clamped to 5"); n != 1 {
+		t.Errorf("the clamp note should print once, got %d:\n%s", n, stderr)
 	}
 
 	// an in-range value emits no clamped key.
-	out, _ = run(t, "--json", "value", id, "3")
+	out, _ := run(t, "--json", "set", id, "--value", "3")
 	if strings.Contains(out, "clamped") {
 		t.Errorf("in-range value must not emit a clamped key:\n%s", out)
 	}
 }
 
-// TestCLIAliasExpansion pins t-awsb: a board [alias] expands git-style before
-// dispatch, a builtin is never shadowed, and lint warns about a shadowing alias.
-func TestCLIAliasExpansion(t *testing.T) {
-	initStore(t)
-	// The board config is user-owned — hand-append alias entries. The scaffolded
-	// template already ENDS with the (commented) [alias] section, so bare keys
-	// appended at EOF bind to that table; repeating the header would be the
-	// duplicate-table TOML error.
-	cfgPath := filepath.Join(os.Getenv(app.EnvDir), "config.toml")
-	f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.WriteString("\ntriage = \"ls -s inbox,backlog\"\nls = \"ls -s ready\"\n")
-	f.Close()
-
-	root := newRootCmd()
-	joined := func(args []string) string { return strings.Join(expandAlias(root, args), " ") }
-
-	// a real command is never shadowed by an alias.
-	if got := joined([]string{"ls", "-s", "ready"}); got != "ls -s ready" {
-		t.Errorf("builtin ls must not be aliased, got %q", got)
-	}
-	// an alias expands and appends the remaining args (git-style).
-	if got := joined([]string{"triage", "-r", "furrow"}); got != "ls -s inbox,backlog -r furrow" {
-		t.Errorf("triage should expand+append, got %q", got)
-	}
-	// an unknown non-alias and a leading flag both pass through untouched.
-	if got := joined([]string{"bogus"}); got != "bogus" {
-		t.Errorf("unknown non-alias must pass through, got %q", got)
-	}
-	if got := joined([]string{"--json", "triage"}); got != "--json triage" {
-		t.Errorf("a leading flag must pass through, got %q", got)
-	}
-	// lint warns about the shadowing `ls` alias (inert, but surfaced).
-	out, _ := run(t, "lint")
-	if !strings.Contains(out, "alias-shadow") || !strings.Contains(out, `"ls"`) {
-		t.Errorf("lint should warn about the shadowing alias:\n%s", out)
-	}
-	// ... and --json stays JSON on that board (t-8j5v: the shadow check used to
-	// build a second root mid-run, which reset --json to false and printed prose).
-	out, _ = run(t, "lint", "--json")
-	var ps []map[string]any
-	if err := json.Unmarshal([]byte(out), &ps); err != nil {
-		t.Fatalf("lint --json on a board with [alias] is not JSON: %v\n%s", err, out)
-	}
-	found := false
-	for _, p := range ps {
-		if p["code"] == "alias-shadow" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("lint --json should carry the alias-shadow problem:\n%s", out)
-	}
-}
-
 func TestCLIMutationJSONDiff(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "task", "-s", "ready")
+	id := addTask(t, "task", "--lane", "ready")
 
 	out, code := run(t, "--json", "done", id)
 	if code != 0 {
@@ -466,8 +418,8 @@ func TestCLIMutationJSONDiff(t *testing.T) {
 	if res.Before == nil || res.After == nil {
 		t.Fatalf("mutation --json must carry before+after:\n%s", out)
 	}
-	if res.Before.Status != "ready" || res.After.Status != "done" {
-		t.Errorf("before/after status wrong: %q -> %q", res.Before.Status, res.After.Status)
+	if res.Before.Lane != "ready" || res.After.Lane != "done" {
+		t.Errorf("before/after lane wrong: %q -> %q", res.Before.Lane, res.After.Lane)
 	}
 	has := func(f string) bool {
 		for _, c := range res.Changed {
@@ -477,8 +429,8 @@ func TestCLIMutationJSONDiff(t *testing.T) {
 		}
 		return false
 	}
-	if !has("status") || !has("closed") {
-		t.Errorf("changed should list status+closed, got %v", res.Changed)
+	if !has("lane") || !has("closed") {
+		t.Errorf("changed should list lane+closed, got %v", res.Changed)
 	}
 
 	hout, _ := run(t, "done", id)
@@ -539,10 +491,7 @@ func TestCLIClampSignalBatch(t *testing.T) {
 			Value  int `json:"value"`
 			Effort int `json:"effort"`
 		} `json:"after"`
-		Clamped map[string]struct {
-			Requested int `json:"requested"`
-			Stored    int `json:"stored"`
-		} `json:"clamped"`
+		Clamped []clampedView `json:"clamped"`
 	}
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
 		t.Fatalf("parse set --json: %v\n%s", err, out)
@@ -554,11 +503,8 @@ func TestCLIClampSignalBatch(t *testing.T) {
 		if env.After.Value != 5 || env.After.Effort != 1 {
 			t.Errorf("envelope %d: value/effort should clamp to 5/1, got %d/%d", i, env.After.Value, env.After.Effort)
 		}
-		if env.Clamped["value"].Requested != 9 || env.Clamped["value"].Stored != 5 {
-			t.Errorf("envelope %d: value clamp signal missing/wrong: %+v", i, env.Clamped)
-		}
-		if env.Clamped["effort"].Requested != 0 || env.Clamped["effort"].Stored != 1 {
-			t.Errorf("envelope %d: effort clamp signal missing/wrong: %+v", i, env.Clamped)
+		if want := []clampedView{{Field: "value", Requested: 9, Stored: 5}, {Field: "effort", Requested: 0, Stored: 1}}; !slices.Equal(env.Clamped, want) {
+			t.Errorf("envelope %d: clamped = %+v, want %+v", i, env.Clamped, want)
 		}
 	}
 

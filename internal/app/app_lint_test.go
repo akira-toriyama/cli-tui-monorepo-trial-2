@@ -14,7 +14,7 @@ import (
 func TestLintFlagsDoneWithoutClosed(t *testing.T) {
 	a := newApp()
 	idx, _ := a.Store.Load()
-	idx.Add(core.Task{ID: "t-zomb2", Title: "zombie", Status: "done", Priority: 100, Body: core.BodyPath("t-zomb2")})
+	idx.Add(core.Task{ID: "t-zomb2", Title: "zombie", Lane: "done", Priority: 100})
 	a.Store.Save(idx)
 	a.Store.SaveBody("t-zomb2", "# z\n")
 
@@ -59,11 +59,11 @@ func TestLintArchiveBacklogNudge(t *testing.T) {
 	if hasNudge() {
 		t.Fatal("no done tasks -> no archive nudge")
 	}
-	a.Add("d1", AddOpts{Status: "done"})
+	a.Add("d1", AddOpts{Lane: "done"})
 	if hasNudge() {
 		t.Error("1 archivable done < threshold 2 -> no nudge yet")
 	}
-	a.Add("d2", AddOpts{Status: "done"})
+	a.Add("d2", AddOpts{Lane: "done"})
 	if !hasNudge() {
 		t.Error("2 archivable done >= threshold 2 -> nudge should fire")
 	}
@@ -78,7 +78,7 @@ func TestLintFlagsMissingBody(t *testing.T) {
 	tk, _ := a.Add("has body", AddOpts{})
 	// inject a task with no body file directly into the store.
 	idx, _ := a.Store.Load()
-	idx.Add(core.Task{ID: "t-0099", Title: "ghost", Status: "ready", Body: core.BodyPath("t-0099")})
+	idx.Add(core.Task{ID: "t-0099", Title: "ghost", Lane: "ready"})
 	a.Store.Save(idx)
 
 	ps, err := a.Lint()
@@ -112,7 +112,7 @@ func TestLintFlagsShardFilenameMismatch(t *testing.T) {
 	shard := `{
   "id": "t-realid0",
   "title": "mismatched shard",
-  "status": "ready",
+  "lane": "ready",
   "priority": 100,
   "labels": [],
   "deps": [],
@@ -120,8 +120,7 @@ func TestLintFlagsShardFilenameMismatch(t *testing.T) {
   "checklist": [],
   "created": "2026-06-25T00:00:00Z",
   "updated": "2026-06-25T00:00:00Z",
-  "closed": null,
-  "body": "bodies/t-realid0.md"
+  "closed": null
 }
 `
 	if err := os.WriteFile(filepath.Join(fdir, "tasks", "t-wrongnm.json"), []byte(shard), 0o644); err != nil {
@@ -153,10 +152,10 @@ func TestLintFlagsShardFilenameMismatch(t *testing.T) {
 }
 
 // A stray estimate cannot be WRITTEN: canonicalizeTask clamps it on the way to a
-// shard, so SetValue(id, 9) stores 5 — what the CLI surfaces as `clamped`. The
+// shard, so a Set of value 9 stores 5 — what the CLI surfaces as `clamped`. The
 // only way a 9 exists on a board is a HAND-EDITED shard, which is precisely what
 // this warn is for (Lint deliberately reads the raw, pre-clamp index) and why the
-// test edits the file. Seeding it through SetValue alone used to "work" only
+// test edits the file. Seeding it through Set alone used to "work" only
 // because memstore skipped the canonicalization fsstore performs — the assertion
 // held against a shape no real board can hold.
 func TestLintWarnsOutOfRangeEstimate(t *testing.T) {
@@ -169,7 +168,7 @@ func TestLintWarnsOutOfRangeEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := a.SetValue(tk.ID, ptr(9))
+	stored, err := edit(a, tk.ID, SetOpts{Value: ptr(9)})
 	if err != nil {
 		t.Fatal(err)
 	}

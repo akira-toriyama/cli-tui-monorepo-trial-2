@@ -143,20 +143,6 @@ func emitObject(v any) {
 	printJSON(v)
 }
 
-// emitStderrObject writes one value as a single compact JSON line on stderr —
-// the machine form of a stderr notice under --json/--ndjson, so a caller
-// that parses stderr for the error envelope parses a notice the same way.
-// Stdout stays pure data. Its one caller today is the session guard's
-// idle-occupant warning.
-func emitStderrObject(v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		fmt.Fprintln(errOut, v)
-		return
-	}
-	fmt.Fprintln(errOut, string(b))
-}
-
 // isTTY reports whether stdout is a terminal, so a path that would otherwise
 // hand control to an interactive program prints its output instead when nobody
 // is there to drive it.
@@ -174,17 +160,18 @@ func isTTY() bool {
 //	·  open, but not available: blocked by a dep, or not in a next lane
 //
 // NOTE the ★ no longer means "exactly what `furrow next` would hand you": next
-// ALSO scopes to the active epic, so ★ is a strict superset. Making the glyph
+// ALSO scopes to the active epic and to the repo that works a task, so across
+// the board ★ is a superset. Making the glyph
 // epic-aware was the alternative and it is worse — a mark whose meaning shifts
-// with whichever box happens to be open cannot be read at a glance, and `ls` is
+// with whichever epic happens to be open cannot be read at a glance, and `ls` is
 // the board-wide view by design.
-func stateGlyph(a *app.App, actionable bool, status string) string {
+func stateGlyph(a *app.App, actionable bool, lane string) string {
 	switch {
 	case actionable:
 		return "★"
-	case status == a.Cfg.DoneLane:
+	case lane == a.Cfg.DoneLane:
 		return "✓"
-	case a.Cfg.IsTerminal(status):
+	case a.Cfg.IsTerminal(lane):
 		return "~"
 	default:
 		return "·"
@@ -198,21 +185,10 @@ func stateGlyph(a *app.App, actionable bool, status string) string {
 // presentation only, applied inline so the caller's *core.Task is never mutated.
 //
 // "When did this happen" is what belongs here: created, updated, closed,
-// reviewed, a commit time. A due and a repeat anchor are calendar-bound and go
+// activated, a commit time. A due and a repeat anchor are calendar-bound and go
 // through calendarTime instead.
 func humanTime(t time.Time) string {
 	return t.Local().Format(core.TimeLayout)
-}
-
-// switchStampHuman renders an `epic activate` record's stamp (UTC with no zone
-// suffix, app.SwitchStampTime) through humanTime like any other "when did this
-// happen". An unparsable stamp (a hand-edited line) is shown as written:
-// dropping it would hide the record.
-func switchStampHuman(at string) string {
-	if t, ok := app.SwitchStampTime(at); ok {
-		return humanTime(t)
-	}
-	return at
 }
 
 // calendarTime renders a CALENDAR-BOUND stamp — a due, a repeat anchor — in the
@@ -231,7 +207,7 @@ func calendarTime(a *app.App, t time.Time) string {
 	return t.In(a.Calendar()).Format(core.TimeLayout)
 }
 
-// waitingUntil renders a box's EpicWait for the human rows: the earliest parked
+// waitingUntil renders an epic's EpicWait for the human rows: the earliest parked
 // due in the board's calendar (the same calendarTime `show` prints a task's due
 // with) and the member carrying it, so "until when" and "on whose account" are
 // one glance.
@@ -279,6 +255,31 @@ func repeatTag(t *core.Task) string {
 		return ""
 	}
 	return "repeats"
+}
+
+// claimTag marks a row someone is working: "claimed by <name>", the words the
+// write-side note uses, so one grep finds both. It rides as wide as repeatTag
+// — every human view that renders a task as a task — because the row is where
+// a task is picked from, and the one bit a picker needs is that this one is
+// taken. Only a claim that holds is here to print (the app settles every index
+// it loads); how long it still holds is `show`'s to say.
+func claimTag(t *core.Task) string {
+	if t.Claim == nil {
+		return ""
+	}
+	return "claimed by " + t.Claim.By
+}
+
+// claimLeft is how long a claim still holds, for `show`: whole hours once
+// there is at least one, minutes under that.
+func claimLeft(left time.Duration) string {
+	switch {
+	case left >= time.Hour:
+		return fmt.Sprintf("%dh left", int(left/time.Hour))
+	case left >= time.Minute:
+		return fmt.Sprintf("%dm left", int(left/time.Minute))
+	}
+	return "under a minute left"
 }
 
 // withTags appends the non-empty row tags, two spaces apart — the one spacing

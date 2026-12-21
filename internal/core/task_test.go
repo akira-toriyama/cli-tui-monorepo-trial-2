@@ -10,11 +10,10 @@ import (
 // marshalling rule: CJK + HTML-ish title (must survive SetEscapeHTML(false)),
 // a set value/effort, labels that are unsorted AND duplicated (must
 // sort+dedupe), populated deps/refs/checklist, an open task (closed == null),
-// a set reviewed timestamp (the non-null pointer path, while closed exercises
-// the null one), and a set due stamp, which pins where `due` lands in the key
-// order. It is last in this golden only because the keys after it are unset:
-// `anchor` is the last known key (board layout v11), so a field added later
-// goes after IT, not after `due`.
+// a set due stamp (the non-null pointer path, while closed exercises the null
+// one), and the optional keys from `due` to the end of the struct, which pins
+// where each lands: `assignee_repo` is the last known key (board layout v13),
+// so a field added later goes after it.
 func sampleTask() *Task {
 	mk := func(y int, mo time.Month, d int) time.Time {
 		return time.Date(y, mo, d, 1, 2, 3, 0, time.UTC)
@@ -22,7 +21,7 @@ func sampleTask() *Task {
 	vi := func(n int) *int { return &n }
 	tp := func(t time.Time) *time.Time { return &t }
 	return &Task{
-		ID: "t-0001", Title: "畝を一本進める <b>&amp;</b> 完了", Status: "in-progress",
+		ID: "t-0001", Title: "畝を一本進める <b>&amp;</b> 完了", Lane: "in-progress",
 		Priority: 110, Value: vi(4), Effort: vi(2),
 		Labels:    []string{"zmk", "canon", "zmk"},                                                    // unsorted + duplicated
 		Repos:     []string{"akira-toriyama/furrow", "akira-toriyama/chord", "akira-toriyama/furrow"}, // unsorted + duplicated
@@ -30,14 +29,14 @@ func sampleTask() *Task {
 		Refs:      []string{"docs/x.md#L10", "https://example.com"},
 		Checklist: []ChecklistItem{{Text: "design", Done: true}, {Text: "ship", Done: false}},
 		Created:   mk(2026, 6, 2), Updated: mk(2026, 6, 21), Closed: nil,
-		Reviewed: tp(mk(2026, 6, 20)),
-		Body:     BodyPath("t-0001"),
-		Due:      tp(time.Date(2026, 7, 1, 14, 59, 59, 0, time.UTC)),
+		Due: tp(time.Date(2026, 7, 1, 14, 59, 59, 0, time.UTC)),
 		// The v10/v11 fields: the golden must freeze their keys too, or a
 		// renamed tag would silently rewrite every series on the board.
 		Repeat:       "FREQ=WEEKLY;BYDAY=MO",
 		RepeatAnchor: tp(time.Date(2026, 7, 1, 14, 59, 59, 123_000_000, time.UTC)), // sub-second: must truncate
-		Anchor:       "e-k3m9p",
+		Follows:      "e-k3m9p",
+		AssigneeRepo: "akira-toriyama/projects",
+		Claim:        &Claim{By: "thread-7", Until: time.Date(2026, 6, 22, 1, 2, 3, 456_000_000, time.UTC)}, // sub-second: must truncate
 	}
 }
 
@@ -127,7 +126,7 @@ func TestUnmarshalTaskRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != orig.ID || got.Title != orig.Title || got.Status != orig.Status {
+	if got.ID != orig.ID || got.Title != orig.Title || got.Lane != orig.Lane {
 		t.Errorf("round-trip lost scalar fields: got %+v", got)
 	}
 	if got.Value == nil || *got.Value != 4 || got.Effort == nil || *got.Effort != 2 {
@@ -157,8 +156,8 @@ func TestUnmarshalTaskRejectsGarbage(t *testing.T) {
 func TestMarshalTaskFillsNilSlices(t *testing.T) {
 	epoch := time.Unix(0, 0).UTC()
 	bare := &Task{
-		ID: "t-bare", Title: "bare", Status: "ready", Priority: 10,
-		Created: epoch, Updated: epoch, Body: BodyPath("t-bare"),
+		ID: "t-bare", Title: "bare", Lane: "ready", Priority: 10,
+		Created: epoch, Updated: epoch,
 		// Labels, Deps, Refs, Checklist deliberately left nil.
 	}
 	got, err := MarshalTask(bare)
@@ -185,8 +184,8 @@ func TestMarshalTaskNormalizesTimestamps(t *testing.T) {
 	// 2026-06-02 10:02:03.5 +09:00 == 2026-06-02T01:02:03Z once UTC + truncated.
 	ts := time.Date(2026, 6, 2, 10, 2, 3, 500_000_000, jst)
 	tk := &Task{
-		ID: "t-ts", Title: "ts", Status: "ready", Priority: 10,
-		Created: ts, Updated: ts, Body: BodyPath("t-ts"),
+		ID: "t-ts", Title: "ts", Lane: "ready", Priority: 10,
+		Created: ts, Updated: ts,
 	}
 	got, err := MarshalTask(tk)
 	if err != nil {
@@ -206,7 +205,7 @@ func TestMarshalTaskNormalizesTimestamps(t *testing.T) {
 func TestCloneTaskSharesNothing(t *testing.T) {
 	due := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	v := 3
-	src, err := UnmarshalTask([]byte(`{"id":"t-00001","title":"x","status":"inbox","priority":10,"labels":["a"],"deps":["t-00002"],"checklist":[{"text":"one","done":false}],"value":3,"due":"2026-03-01T00:00:00Z","repeat_anchor":"2026-03-01T00:00:00Z","future_key":{"k":1}}`))
+	src, err := UnmarshalTask([]byte(`{"id":"t-00001","title":"x","lane":"inbox","priority":10,"labels":["a"],"deps":["t-00002"],"checklist":[{"text":"one","done":false}],"value":3,"due":"2026-03-01T00:00:00Z","repeat_anchor":"2026-03-01T00:00:00Z","future_key":{"k":1}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

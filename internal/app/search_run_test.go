@@ -221,7 +221,7 @@ func TestSearchRunAgreesWithAWalkInOrder(t *testing.T) {
 			o.Repos = []string{"me/y"}
 		}
 		if i%4 == 0 {
-			o.Status = "ready"
+			o.Lane = "ready"
 		}
 		if i%5 == 0 {
 			o.Labels = []string{"river"}
@@ -247,7 +247,7 @@ func TestSearchRunAgreesWithAWalkInOrder(t *testing.T) {
 		{ScopeRepo: "me/x"},
 		{Repo: "me/y"},
 		{Drafts: true},
-		{Status: "ready"},
+		{Lane: "ready"},
 		{Label: "river"},
 		{Query: "is:open -label:river"},
 		{Query: "body:otter"},
@@ -255,7 +255,7 @@ func TestSearchRunAgreesWithAWalkInOrder(t *testing.T) {
 		{Limit: 3},
 		{Limit: 7, ScopeRepo: "me/x"},
 		{Limit: 5, AllMatches: true},
-		{AllMatches: true, Status: "ready"},
+		{AllMatches: true, Lane: "ready"},
 	} {
 		want := walkInOrder(t, a, o, needle)
 		for _, r := range []*SearchRun{run, nil} {
@@ -358,8 +358,8 @@ func TestSearchRunErrorsWhereAWalkInOrderDoes(t *testing.T) {
 // read reports — a title hit's included, ahead of a later body hit's.
 func TestSearchRunAllMatchesReportsTheFirstUnreadableBody(t *testing.T) {
 	a := newApp()
-	first := mustAdd(t, a, "an otter in the title", AddOpts{Status: "inbox"})
-	second := mustAdd(t, a, "plain title", AddOpts{Status: "ready", Body: "an otter in the body"})
+	first := mustAdd(t, a, "an otter in the title", AddOpts{Lane: "inbox"})
+	second := mustAdd(t, a, "plain title", AddOpts{Lane: "ready", Body: "an otter in the body"})
 	a.Store = &unreadableBody{Store: a.Store, ids: []string{first.ID, second.ID}}
 	run, err := a.NewSearchRun("otter", false)
 	if err != nil {
@@ -378,7 +378,7 @@ func TestSearchRunAllMatchesReportsTheFirstUnreadableBody(t *testing.T) {
 func TestSearchRunEpicsAgreeWithALoneRead(t *testing.T) {
 	a := newApp()
 	for i := range 60 {
-		o := EpicAddOpts{Body: fmt.Sprintf("# box %d\n\nplain\n", i)}
+		o := EpicAddOpts{Body: fmt.Sprintf("# epic %d\n\nplain\n", i)}
 		switch {
 		case i%7 == 0:
 			o.Body += "\n## Log\nan otter came by\n"
@@ -391,7 +391,7 @@ func TestSearchRunEpicsAgreeWithALoneRead(t *testing.T) {
 		if i%3 == 0 {
 			o.Labels = []string{"river"}
 		}
-		mustEpic(t, a, fmt.Sprintf("box %d", i), o)
+		mustEpic(t, a, fmt.Sprintf("epic %d", i), o)
 	}
 	run, err := a.NewSearchRun("otter", false)
 	if err != nil {
@@ -412,7 +412,7 @@ func TestSearchRunEpicsAgreeWithALoneRead(t *testing.T) {
 		{Repo: "me/x"},
 		{Label: "river"},
 		{AllMatches: true},
-		{Epics: []string{"box 14", "box 22"}},
+		{Epics: []string{"epic 14", "epic 22"}},
 	} {
 		lone, err := a.EpicSearch(o, "otter", false)
 		if err != nil {
@@ -429,7 +429,7 @@ func TestSearchRunEpicsAgreeWithALoneRead(t *testing.T) {
 			t.Errorf("CountEpics(%+v) = %d, %v; want %d", o, n, err, len(lone))
 		}
 	}
-	if _, err := run.Epics(EpicSearchOpts{Epics: []string{"no such box"}}); core.AsError(err) == nil || !strings.Contains(err.Error(), "no such box") {
+	if _, err := run.Epics(EpicSearchOpts{Epics: []string{"no such epic"}}); core.AsError(err) == nil || !strings.Contains(err.Error(), "no such epic") {
 		t.Errorf("an unknown -e must fail as on a lone read, got %v", err)
 	}
 }
@@ -497,8 +497,8 @@ func TestSearchRunReadsAtOnce(t *testing.T) {
 // fails nothing, and a walk error ahead of a -q error is the one reported.
 func TestSearchRunQueryErrorsWhereAWalkInOrderDoes(t *testing.T) {
 	a := newApp()
-	first := mustAdd(t, a, "otter one", AddOpts{Status: "inbox", Body: "zebra"})
-	second := mustAdd(t, a, "plain two", AddOpts{Status: "ready", Body: "zebra"})
+	first := mustAdd(t, a, "otter one", AddOpts{Lane: "inbox", Body: "zebra"})
+	second := mustAdd(t, a, "plain two", AddOpts{Lane: "ready", Body: "zebra"})
 	store := a.Store
 
 	a.Store = &unreadableBody{Store: store, ids: []string{second.ID}}

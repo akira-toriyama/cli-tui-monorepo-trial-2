@@ -1,11 +1,11 @@
 # The on-disk shape of every furrow shard. See TestShardFieldsGolden.
 # Changing this file means changing what other furrows read.
-schema_version 12
+schema_version 13
 
 Task
   id string
   title string
-  status string
+  lane string
   priority int
   value *int (omitempty)
   effort *int (omitempty)
@@ -17,21 +17,16 @@ Task
   created time.Time
   updated time.Time
   closed *time.Time
-  reviewed *time.Time
-  body string
   epic string (omitempty)
   due *time.Time (omitempty)
   repeat string (omitempty)
   repeat_anchor *time.Time (omitempty)
-  anchor string (omitempty)
+  follows string (omitempty)
+  assignee_repo string (omitempty)
+  claim *core.Claim (omitempty)
 
 Meta
   schema_version int
-
-RepoRecord
-  repo string
-  last_reviewed *time.Time
-  last_agent_reviewed *time.Time
 
 Epic
   id string
@@ -44,14 +39,17 @@ Epic
   created time.Time
   updated time.Time
   closed *time.Time
-  body string
   deps []string
   standing bool
   pinned bool
-  reviewed *time.Time (omitempty)
   anchor string (omitempty)
   successor string (omitempty)
+  activated *time.Time (omitempty)
 
 ChecklistItem
   text string
   done bool
+
+Claim
+  by string
+  until time.Time

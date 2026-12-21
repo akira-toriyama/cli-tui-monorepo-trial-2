@@ -23,7 +23,7 @@ func TestTaskRoundTripPreservesUnknownKeys(t *testing.T) {
 	shard := []byte(`{
   "id": "t-k3m9p",
   "title": "a task",
-  "status": "ready",
+  "lane": "ready",
   "priority": 100,
   "value": null,
   "effort": null,
@@ -35,8 +35,6 @@ func TestTaskRoundTripPreservesUnknownKeys(t *testing.T) {
   "created": "2026-07-13T00:00:00Z",
   "updated": "2026-07-13T00:00:00Z",
   "closed": null,
-  "reviewed": null,
-  "body": "bodies/t-k3m9p.md",
   "estimate_hours": 3.5,
   "assignee": {"login": "akira-toriyama", "since": "2026-07-13T00:00:00Z"}
 }
@@ -87,7 +85,7 @@ func TestTaskRoundTripPreservesUnknownKeys(t *testing.T) {
 // AFTER the known ones and sorted (determinism — the order a map iterates in is
 // not one), no HTML escaping, one trailing newline.
 func TestUnknownKeysObeyTheByteRecipe(t *testing.T) {
-	shard := []byte(`{"id":"t-1","title":"x","status":"ready","priority":100,"labels":[],"repos":[],"deps":[],"refs":[],"checklist":[],"created":"2026-07-13T00:00:00Z","updated":"2026-07-13T00:00:00Z","body":"bodies/t-1.md","zeta":1,"alpha":"<b>&","mid":{"k":"v"}}`)
+	shard := []byte(`{"id":"t-1","title":"x","lane":"ready","priority":100,"labels":[],"repos":[],"deps":[],"refs":[],"checklist":[],"created":"2026-07-13T00:00:00Z","updated":"2026-07-13T00:00:00Z","zeta":1,"alpha":"<b>&","mid":{"k":"v"}}`)
 	task, err := UnmarshalTask(shard)
 	if err != nil {
 		t.Fatal(err)
@@ -110,11 +108,11 @@ func TestUnknownKeysObeyTheByteRecipe(t *testing.T) {
 	if !strings.Contains(s, `"alpha": "<b>&"`) || strings.Contains(s, escaped) {
 		t.Errorf("an unknown value was HTML-escaped; the byte recipe says it survives verbatim:\n%s", s)
 	}
-	iBody, iAlpha, iMid, iZeta := strings.Index(s, `"body"`), strings.Index(s, `"alpha"`), strings.Index(s, `"mid"`), strings.Index(s, `"zeta"`)
-	if iBody < 0 || iAlpha < 0 || iMid < 0 || iZeta < 0 {
+	iKnown, iAlpha, iMid, iZeta := strings.Index(s, `"closed"`), strings.Index(s, `"alpha"`), strings.Index(s, `"mid"`), strings.Index(s, `"zeta"`)
+	if iKnown < 0 || iAlpha < 0 || iMid < 0 || iZeta < 0 {
 		t.Fatalf("a key went missing:\n%s", s)
 	}
-	if iBody >= iAlpha || iAlpha >= iMid || iMid >= iZeta {
+	if iKnown >= iAlpha || iAlpha >= iMid || iMid >= iZeta {
 		t.Errorf("unknown keys must follow the known ones, sorted (alpha < mid < zeta):\n%s", s)
 	}
 	if !strings.Contains(s, "\"mid\": {\n    \"k\": \"v\"\n  }") {
@@ -131,8 +129,7 @@ func TestUnknownKeysObeyTheByteRecipe(t *testing.T) {
 // save, and the golden round-trip test is the canary.
 func TestNoExtrasChangesNothing(t *testing.T) {
 	task := &Task{
-		ID: "t-0001", Title: "plain", Status: "ready", Priority: 100,
-		Body: BodyPath("t-0001"),
+		ID: "t-0001", Title: "plain", Lane: "ready", Priority: 100,
 	}
 	out, err := MarshalTask(task)
 	if err != nil {
@@ -154,21 +151,9 @@ func TestNoExtrasChangesNothing(t *testing.T) {
 	}
 }
 
-// The repo review shards (repos/*.json) and meta.json are machine-written too,
-// and a field added to either without a version bump is the same silent loss.
-func TestRepoAndMetaPreserveUnknownKeys(t *testing.T) {
-	repo, err := UnmarshalRepo([]byte(`{"repo":"owner/app","last_reviewed":null,"last_agent_reviewed":null,"cadence_days":14}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := MarshalRepo(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(out, []byte("cadence_days")) {
-		t.Errorf("repo shard lost an unknown key:\n%s", out)
-	}
-
+// meta.json is machine-written too, and a field added to it without a version
+// bump is the same silent loss.
+func TestMetaPreservesUnknownKeys(t *testing.T) {
 	meta, err := UnmarshalMeta([]byte(`{"schema_version":4,"min_reader":3}`))
 	if err != nil {
 		t.Fatal(err)
@@ -185,19 +170,19 @@ func TestRepoAndMetaPreserveUnknownKeys(t *testing.T) {
 	}
 }
 
-// encoding/json matches struct fields CASE-INSENSITIVELY: a shard key "BODY"
-// populates Task.Body. So a case-sensitive known-key set would classify "BODY" as
-// unknown, park it in extras, and re-emit it — producing a shard with BOTH "body"
-// and "BODY". Worse, it self-replicates: the next read parks it again. A duplicate
+// encoding/json matches struct fields CASE-INSENSITIVELY: a shard key "EPIC"
+// populates Task.Epic. So a case-sensitive known-key set would classify "EPIC" as
+// unknown, park it in extras, and re-emit it — producing a shard with BOTH "epic"
+// and "EPIC". Worse, it self-replicates: the next read parks it again. A duplicate
 // key inside the one function CLAUDE.md marks DO-NOT-REGRESS is not acceptable.
 func TestKnownKeysAreCaseFolded(t *testing.T) {
-	shard := []byte(`{"id":"t-1","TITLE":"shouty","status":"ready","priority":100,"BODY":"bodies/t-1.md"}`)
+	shard := []byte(`{"id":"t-1","TITLE":"shouty","lane":"ready","priority":100,"EPIC":"e-box1"}`)
 	task, err := UnmarshalTask(shard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.Title != "shouty" || task.Body != "bodies/t-1.md" {
-		t.Fatalf("encoding/json should have case-folded TITLE/BODY into the struct: %+v", task)
+	if task.Title != "shouty" || task.Epic != "e-box1" {
+		t.Fatalf("encoding/json should have case-folded TITLE/EPIC into the struct: %+v", task)
 	}
 	if n := len(task.ExtraKeys()); n != 0 {
 		t.Errorf("extras = %v, want none — those keys ARE known, just differently cased", task.ExtraKeys())
@@ -207,7 +192,7 @@ func TestKnownKeysAreCaseFolded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(out, []byte(`"BODY"`)) || bytes.Contains(out, []byte(`"TITLE"`)) {
+	if bytes.Contains(out, []byte(`"EPIC"`)) || bytes.Contains(out, []byte(`"TITLE"`)) {
 		t.Errorf("a case-variant key was re-emitted, so the shard now carries it twice:\n%s", out)
 	}
 	again, err := UnmarshalTask(out)
@@ -232,18 +217,18 @@ func TestKnownKeysAreCaseFolded(t *testing.T) {
 // of silently passing.
 func TestKnownKeysFoldExactlyLikeEncodingJSON(t *testing.T) {
 	// U+017F LATIN SMALL LETTER LONG S folds into the s/S orbit, so encoding/json
-	// DOES feed "statuſ" to Task.Status. strings.ToLower does not fold it, so a
+	// DOES feed "depſ" to Task.Deps. strings.ToLower does not fold it, so a
 	// ToLower set would ALSO park it as unknown — and since extras are re-emitted
-	// LAST, the stale copy would win on the next read. `furrow move` would write
-	// "status" and the very next read would revert it: the task wedges in a lane
-	// forever, and nothing ever removes an extra.
+	// LAST, the stale copy would win on the next read. Removing the dep would
+	// write "deps" and the very next read would bring the edge back: the task
+	// waits on it forever, and nothing ever removes an extra.
 	t.Run("json consumed it, so it must NOT be parked", func(t *testing.T) {
-		task, err := UnmarshalTask([]byte(`{"id":"t-1","title":"x","statuſ":"done","priority":1,"body":"bodies/t-1.md"}`))
+		task, err := UnmarshalTask([]byte(`{"id":"t-1","title":"x","lane":"ready","depſ":["t-2"],"priority":1}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if task.Status != "done" {
-			t.Fatalf("encoding/json no longer case-folds U+017F into Status (got %q) — this test's premise moved", task.Status)
+		if len(task.Deps) != 1 || task.Deps[0] != "t-2" {
+			t.Fatalf("encoding/json no longer case-folds U+017F into Deps (got %v) — this test's premise moved", task.Deps)
 		}
 		if keys := task.ExtraKeys(); len(keys) != 0 {
 			t.Fatalf("extras = %v, want none: encoding/json already took that key, so parking it duplicates the field", keys)
@@ -252,8 +237,8 @@ func TestKnownKeysFoldExactlyLikeEncodingJSON(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(out, []byte("statuſ")) {
-			t.Errorf("the shard now carries status TWICE, and the trailing copy wins on the next read:\n%s", out)
+		if bytes.Contains(out, []byte("depſ")) {
+			t.Errorf("the shard now carries deps TWICE, and the trailing copy wins on the next read:\n%s", out)
 		}
 	})
 
@@ -263,7 +248,7 @@ func TestKnownKeysFoldExactlyLikeEncodingJSON(t *testing.T) {
 	// the key destroyed, the task's identity with it. That is precisely the silent
 	// data loss this file exists to prevent, reintroduced by the guard against it.
 	t.Run("json ignored it, so it MUST be parked", func(t *testing.T) {
-		task, err := UnmarshalTask([]byte(`{"İd":"t-1","title":"x","status":"ready","priority":1,"body":"bodies/t-1.md"}`))
+		task, err := UnmarshalTask([]byte(`{"İd":"t-1","title":"x","lane":"ready","priority":1}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,16 +273,16 @@ func TestKnownKeysFoldExactlyLikeEncodingJSON(t *testing.T) {
 // a FIXED POINT — marshal(unmarshal(x)) == marshal(unmarshal(marshal(unmarshal(x)))).
 // If it is not, every save rewrites the shard and the board churns forever.
 func FuzzTaskRoundTripIsAFixedPoint(f *testing.F) {
-	f.Add(`{"id":"t-1","title":"x","status":"ready","priority":1,"body":"bodies/t-1.md"}`)
+	f.Add(`{"id":"t-1","title":"x","lane":"ready","priority":1}`)
 	f.Add(`{"id":"t-1","title":"x","zz":{"deep":{"deeper":[1,2,{"a":null}]}},"aa":1e400}`)
 	f.Add(`{"id":"t-1","title":"日本語","note":"<b>&</b>","big":9007199254740993}`)
 	f.Add(`{"id":"t-1","EMPTY":{},"arr":[],"nul":null,"BODY":"bodies/t-1.md"}`)
 	// Keys where encoding/json's case-FOLD and strings.ToLower disagree — the two
 	// directions TestKnownKeysFoldExactlyLikeEncodingJSON pins. Seeded here too so
 	// the fixed-point and no-duplicate-key properties are hammered against them:
-	// U+017F (json folds it into status), U+0130 (json does not fold it into id),
+	// U+017F (json folds it into lane), U+0130 (json does not fold it into id),
 	// U+212A KELVIN SIGN (folds into k).
-	f.Add(`{"id":"t-1","statuſ":"done","status":"ready","body":"bodies/t-1.md"}`)
+	f.Add(`{"id":"t-1","depſ":["t-2"],"deps":[]}`)
 	f.Add(`{"İd":"t-1","id":"t-2","title":"x","checKlist":[]}`)
 
 	f.Fuzz(func(t *testing.T, shard string) {

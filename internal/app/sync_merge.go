@@ -19,7 +19,7 @@ import (
 )
 
 // shardKindOf classifies a repo-relative path under the board dir (spec) as a
-// mergeable shard — tasks/, epics/ and repos/ *.json, in the hot store or its
+// mergeable shard — tasks/ and epics/ *.json, in the hot store or its
 // archive/ — returning its kind. meta.json is deliberately not one: its
 // schema_version is the flag-day gate, and two sides disagreeing about it is
 // never a field to merge. Bodies have git's union driver.
@@ -38,18 +38,19 @@ func shardKindOf(spec, path string) (core.ShardKind, bool) {
 		return core.ShardTask, true
 	case "epics":
 		return core.ShardEpic, true
-	case "repos":
-		return core.ShardRepo, true
 	}
 	return 0, false
 }
 
 // shardConflict is one conflicted path the resolver could not merge: a
 // non-shard, a shard a side deleted, or a shard with Fields both sides changed
-// differently (the keys, sorted; empty for the first two).
+// differently (the keys, sorted; empty for the first two). Upstream and Local
+// hold what each side carries in those fields (core.ShardFieldValues; Local is
+// the local branch's tip, the value this checkout shows), nil when unread.
 type shardConflict struct {
-	Path   string
-	Fields []string
+	Path            string
+	Fields          []string
+	Upstream, Local map[string]string
 }
 
 // resolveShardConflicts drives a rebase that RebaseUpstream left stopped on
@@ -62,33 +63,54 @@ type shardConflict struct {
 // to be a conflict (a hook refused the very first pick), it is what the caller
 // gets back, unchanged — the honest report is git's own.
 //
-// Returns the paths it merged (sorted, deduplicated across stops) and, when it
+// Returns the paths it merged (sorted, deduplicated across stops), the claims
+// this checkout wrote that the merge did not keep (in the order of those
+// paths; only when the rebase finished) and, when it
 // gave up, the paths it could not merge; err is a git failure that stopped the
 // rebase for a reason other than a conflict (a hook refusing the commit), or
 // the cancellation of ctx — either way the caller's cue to abort. On a nil err
 // with no unresolved paths the rebase has finished and the working tree is the
 // rebased board.
-func (a *App) resolveShardConflicts(ctx context.Context, r *gitrepo.Repo, spec string, stop error) (merged []string, unresolved []shardConflict, err error) {
+func (a *App) resolveShardConflicts(ctx context.Context, r *gitrepo.Repo, spec string, stop error) (merged []string, unresolved []shardConflict, claims []ClaimMerge, err error) {
 	seen := map[string]bool{}
+	// What the merge made of each claim this checkout wrote and did not keep
+	// (core.MergedClaim), by path. Local commits replay one at a time, so a
+	// path can come round again: the entry that names a lost claim is the one
+	// to report, over a later pick whose release met the same holder.
+	lost := map[string]*core.ClaimOutcome{}
+	defer func() {
+		if err != nil || len(unresolved) > 0 {
+			return
+		}
+		for _, p := range merged {
+			if oc := lost[p]; oc != nil {
+				claims = append(claims, ClaimMerge{
+					ID:    strings.TrimSuffix(filepath.Base(p), ".json"),
+					Claim: oc.Kept,
+					Lost:  oc.Lost,
+				})
+			}
+		}
+	}()
 	// Every git probe here fails open under a cancelled ctx (RebaseInProgress
 	// reads false, so the loop would end as if the rebase had finished), which
 	// would make a half-rebased board look done; name the cancellation
 	// instead, before each probe, so the caller aborts.
 	if ctx.Err() != nil {
-		return nil, nil, ctx.Err()
+		return nil, nil, nil, ctx.Err()
 	}
 	for first := true; r.RebaseInProgress(ctx); first = false {
 		if ctx.Err() != nil {
-			return merged, nil, ctx.Err()
+			return merged, nil, nil, ctx.Err()
 		}
 		paths := r.ConflictedPaths(ctx)
 		if len(paths) == 0 {
 			if first {
-				return merged, nil, stop
+				return merged, nil, nil, stop
 			}
 			// Stopped on a later pick, but not on a conflict (a `break`/`edit`
 			// instruction, an interrupted continue): not ours to finish.
-			return merged, nil, core.Internalf("", "the rebase stopped without conflicted paths")
+			return merged, nil, nil, core.Internalf("", "the rebase stopped without conflicted paths")
 		}
 		type resolution struct {
 			path string
@@ -107,6 +129,7 @@ func (a *App) resolveShardConflicts(ctx context.Context, r *gitrepo.Repo, spec s
 				continue
 			}
 			data, fields, merr := core.MergeShard(kind, base, ours, theirs)
+			local := theirs
 			if merr == nil && len(fields) > 0 {
 				// theirs is ONE replayed local commit, not the local branch:
 				// when the branch's tip (ORIG_HEAD, the pre-rebase head) already
@@ -116,23 +139,32 @@ func (a *App) resolveShardConflicts(ctx context.Context, r *gitrepo.Repo, spec s
 				// (t-kge6: without this, the aligning commit was never reached
 				// and the sync wedged for good).
 				if tip := r.FileAt(ctx, "ORIG_HEAD", p); len(tip) > 0 {
+					local = tip
 					if settledTheirs, settled, serr := core.SettleFromTip(ours, theirs, tip, fields); serr == nil && settled {
 						data, fields, merr = core.MergeShard(kind, base, ours, settledTheirs)
 					}
 				}
 			}
 			if merr != nil || len(fields) > 0 {
-				unresolved = append(unresolved, shardConflict{Path: p, Fields: fields})
+				c := shardConflict{Path: p, Fields: fields}
+				c.Upstream, _ = core.ShardFieldValues(ours, fields)
+				c.Local, _ = core.ShardFieldValues(local, fields)
+				unresolved = append(unresolved, c)
 				continue
 			}
 			resolved = append(resolved, resolution{p, data})
+			if kind == core.ShardTask {
+				if oc := core.MergedClaim(base, theirs, data); oc != nil && (lost[p] == nil || oc.Lost != nil) {
+					lost[p] = oc
+				}
+			}
 		}
 		if len(unresolved) > 0 {
-			return merged, unresolved, nil
+			return merged, unresolved, nil, nil
 		}
 		for _, res := range resolved {
 			if err := fsstore.WriteFileAtomic(filepath.Join(r.Toplevel(), filepath.FromSlash(res.path)), res.data); err != nil {
-				return merged, nil, err
+				return merged, nil, nil, err
 			}
 			if !seen[res.path] {
 				seen[res.path] = true
@@ -140,7 +172,7 @@ func (a *App) resolveShardConflicts(ctx context.Context, r *gitrepo.Repo, spec s
 			}
 		}
 		if err := r.Stage(ctx, paths...); err != nil {
-			return merged, nil, err
+			return merged, nil, nil, err
 		}
 		var step error
 		if r.IndexHasChanges(ctx) {
@@ -152,12 +184,12 @@ func (a *App) resolveShardConflicts(ctx context.Context, r *gitrepo.Repo, spec s
 			// The next replayed commit conflicting is the loop's normal case;
 			// a stop with nothing conflicted is a failure to go on.
 			if !r.RebaseInProgress(ctx) || len(r.ConflictedPaths(ctx)) == 0 {
-				return merged, nil, step
+				return merged, nil, nil, step
 			}
 		}
 	}
 	sort.Strings(merged)
-	return merged, nil, nil
+	return merged, nil, nil, nil
 }
 
 // conflictPaths lists the unresolved conflicts' paths, sorted — the
@@ -186,4 +218,40 @@ func conflictFields(cs []shardConflict) map[string][]string {
 		out[c.Path] = c.Fields
 	}
 	return out
+}
+
+// conflictValues is conflictFields' companion for the error line: per shard
+// and field, the value upstream carries and the value this checkout carries.
+// A shard whose sides were not read is absent.
+func conflictValues(cs []shardConflict) map[string]map[string][2]string {
+	var out map[string]map[string][2]string
+	for _, c := range cs {
+		if len(c.Fields) == 0 || c.Upstream == nil || c.Local == nil {
+			continue
+		}
+		if out == nil {
+			out = map[string]map[string][2]string{}
+		}
+		vs := make(map[string][2]string, len(c.Fields))
+		for _, f := range c.Fields {
+			vs[f] = [2]string{fieldValue(c.Upstream, f), fieldValue(c.Local, f)}
+		}
+		out[c.Path] = vs
+	}
+	return out
+}
+
+// fieldValue is one side's value for the error line: the compact JSON, cut to
+// a length a line can carry (a checklist is long), or "unset" for a key the
+// side does not carry.
+func fieldValue(side map[string]string, field string) string {
+	v, ok := side[field]
+	if !ok {
+		return "unset"
+	}
+	const limit = 60
+	if r := []rune(v); len(r) > limit {
+		return string(r[:limit-1]) + "…"
+	}
+	return v
 }

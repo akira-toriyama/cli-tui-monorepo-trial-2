@@ -12,30 +12,15 @@ import (
 )
 
 // Every fact the human output prints is in the JSON, and the other way
-// round — the eight asymmetries of t-w846.
-
-// A review stamp was JSON-only: `show` and `epic show` print it.
-func TestShowPrintsTheReviewStamp(t *testing.T) {
-	initStore(t)
-	id := addTask(t, "x")
-	epic := addEpic(t, "box", "-r", "o/r")
-	mustRun(t, "review", id)
-	mustRun(t, "review", epic)
-	if out := mustRun(t, "show", id); !strings.Contains(out, "\nreviewed: ") {
-		t.Errorf("show lacks the reviewed line:\n%s", out)
-	}
-	if out := mustRun(t, "epic", "show", epic); !strings.Contains(out, "\nreviewed: ") {
-		t.Errorf("epic show lacks the reviewed line:\n%s", out)
-	}
-}
+// round — the asymmetries of t-w846 (eight then; the review stamp went with v13).
 
 // The `deps:` line's resolved edges (id, title, state) were human-only: the
 // JSON carries them as deps_resolved beside the raw deps ids.
 func TestEpicShowJSONCarriesResolvedDeps(t *testing.T) {
 	initStore(t)
 	gate := addEpic(t, "gate", "-r", "o/r")
-	box := addEpic(t, "box", "-r", "o/r")
-	mustRun(t, "epic", "dep", box, gate)
+	box := addEpic(t, "epic", "-r", "o/r")
+	mustRun(t, "epic", "set", box, "--add-dep", gate)
 	for _, args := range [][]string{{"--json", "epic", "show", box}, {"--json", "epic", "show", box, "--no-body"}, {"--json", "show", box}, {"--json", "show", box, "--no-body"}} {
 		out := mustRun(t, args...)
 		var v struct {
@@ -72,16 +57,16 @@ func TestBriefJSONDueRowsCarryOutsideNext(t *testing.T) {
 	focus := addEpic(t, "focus", "-r", "o/r")
 	other := addEpic(t, "other", "-r", "o/r")
 	mustRun(t, "epic", "activate", focus)
-	in := addTask(t, "in focus", "-e", focus, "-r", "o/r", "-s", "ready", "--due", dayOffset(t, -1))
-	outside := addTask(t, "outside", "-e", other, "-r", "o/r", "-s", "ready", "--due", dayOffset(t, -1))
-	out := mustRun(t, "--json", "brief", "-r", "")
+	in := addTask(t, "in focus", "-e", focus, "-r", "o/r", "--lane", "ready", "--due", dayOffset(t, -1))
+	outside := addTask(t, "outside", "-e", other, "-r", "o/r", "--lane", "ready", "--due", dayOffset(t, -1))
+	out := mustRun(t, "--json", "brief", "--all-repos")
 	var b struct {
 		Due struct {
 			Overdue []struct {
 				ID          string `json:"id"`
 				OutsideNext string `json:"outside_next"`
 			} `json:"overdue"`
-		} `json:"due"`
+		} `json:"due_now"`
 	}
 	if err := json.Unmarshal([]byte(out), &b); err != nil {
 		t.Fatalf("brief --json: %v\n%s", err, out)
@@ -90,10 +75,10 @@ func TestBriefJSONDueRowsCarryOutsideNext(t *testing.T) {
 	for _, r := range b.Due.Overdue {
 		got[r.ID] = r.OutsideNext
 	}
-	if got[in] != "" || got[outside] != "box "+other {
-		t.Errorf("outside_next = %v; want nothing for %s and \"box %s\" for %s", got, in, other, outside)
+	if got[in] != "" || got[outside] != "epic "+other {
+		t.Errorf("outside_next = %v; want nothing for %s and \"epic %s\" for %s", got, in, other, outside)
 	}
-	if human := mustRun(t, "brief", "-r", ""); !strings.Contains(human, "outside next: box "+other) {
+	if human := mustRun(t, "brief", "--all-repos"); !strings.Contains(human, "outside next: epic "+other) {
 		t.Errorf("the human tag still prints:\n%s", human)
 	}
 }
@@ -119,29 +104,6 @@ func TestBoardsJSONCarriesOnDisk(t *testing.T) {
 	}
 	if list.Boards[0].Exists || !list.Boards[0].OnDisk || list.Boards[1].Exists || list.Boards[1].OnDisk {
 		t.Errorf("boards = %+v; want the directory on_disk but not a store, the missing one neither", list.Boards)
-	}
-}
-
-// An epic write's envelope carries session_warn like a task write's: the
-// idle-occupant warning used to reach only stderr for `epic activate` and
-// friends.
-func TestEpicEnvelopeCarriesSessionWarn(t *testing.T) {
-	initStore(t)
-	armGuard(t, 20*time.Minute)
-	epic := addEpic(t, "box", "-r", "o/glyph")
-	for _, args := range [][]string{{"epic", "activate", epic}, {"epic", "set", epic, "--goal", "g"}, {"note", epic, "hi"}} {
-		so, _, code := runSplit(t, append([]string{"--json"}, args...)...)
-		if code != 0 {
-			t.Fatalf("%v: exit %d\n%s", args, code, so)
-		}
-		var env map[string]any
-		if err := json.Unmarshal([]byte(so), &env); err != nil {
-			t.Fatalf("%v: %v\n%s", args, err, so)
-		}
-		warn, _ := env["session_warn"].(map[string]any)
-		if clashes, _ := warn["clashes"].([]any); len(clashes) != 1 {
-			t.Errorf("%v: envelope lacks session_warn.clashes: %v", args, env)
-		}
 	}
 }
 

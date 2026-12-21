@@ -101,10 +101,10 @@ func TestRmArchivedIdSaysSo(t *testing.T) {
 }
 
 // epic rm: refused on members, --force unfiles them and deletes the shard +
-// body; the report carries the box as it was.
+// body; the report carries the epic as it was.
 func TestEpicRmForce(t *testing.T) {
 	initStore(t)
-	box := addEpic(t, "box", "-r", "o/r")
+	box := addEpic(t, "epic", "-r", "o/r")
 	member := addTask(t, "member", "-e", box)
 	dir := os.Getenv(app.EnvDir)
 
@@ -117,8 +117,8 @@ func TestEpicRmForce(t *testing.T) {
 		t.Fatalf("epic rm: exit %d\n%s", code, out)
 	}
 	var rep struct {
-		DryRun     bool       `json:"dry_run"`
-		Epic       *core.Epic `json:"epic"`
+		DryRun     bool        `json:"dry_run"`
+		Epics      []core.Epic `json:"epics"`
 		References struct {
 			Members []struct {
 				Task string `json:"task"`
@@ -129,7 +129,7 @@ func TestEpicRmForce(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("parse: %v\n%s", err, out)
 	}
-	if rep.DryRun || rep.Epic == nil || rep.Epic.ID != box || len(rep.References.Members) != 1 || rep.References.Members[0].Task != member {
+	if rep.DryRun || len(rep.Epics) != 1 || rep.Epics[0].ID != box || len(rep.References.Members) != 1 || rep.References.Members[0].Task != member {
 		t.Errorf("report = %+v", rep)
 	}
 	for _, p := range []string{filepath.Join("epics", box+".json"), filepath.Join("bodies", box+".md")} {
@@ -242,20 +242,20 @@ func TestRmKeepsAssetAnotherBodyShows(t *testing.T) {
 	}
 }
 
-// A follower's anchor is the second pointer from task to box, so it alone makes
+// A follower's anchor is the second pointer from task to epic, so it alone makes
 // `epic rm` refuse — and the human output has to NAME what --force severed.
 // printReferences rendered four of the five reference kinds when v11 added the
 // fifth, so the severed followers were visible only in --json and in the
 // refusal message: a reader of the apply could not learn that a due had stopped
-// following the box.
+// following the epic.
 func TestEpicRmNamesSeveredFollowers(t *testing.T) {
 	initStore(t)
-	box := addEpicWithAnchor(t, "box", "2026-11-21")
-	dated := addTask(t, "dated", "--due", "2026-11-14", "--anchor", box)
+	box := addEpicWithAnchor(t, "epic", "2026-11-21")
+	dated := addTask(t, "dated", "--due", "2026-11-14", "--follows", box)
 
 	fe, _ := runErr(t, "epic", "rm", box, "--yes")
 	if fe == nil || fe.Kind != core.KindReferenced {
-		t.Fatalf("a box whose only pointer is a follower must refuse: got %v", fe)
+		t.Fatalf("an epic whose only pointer is a follower must refuse: got %v", fe)
 	}
 	if !strings.Contains(fe.Msg, dated) {
 		t.Errorf("refusal does not name the follower %s:\n%s", dated, fe.Msg)
@@ -281,15 +281,15 @@ func TestEpicRmNamesSeveredFollowers(t *testing.T) {
 	// severed means the pointer is dropped and the due stays put
 	shown, _ := run(t, "show", dated, "--json", "--no-body")
 	if strings.Contains(shown, box) {
-		t.Errorf("anchor survived epic rm --force:\n%s", shown)
+		t.Errorf("the follows pointer survived epic rm --force:\n%s", shown)
 	}
-	var rows []struct {
+	var row struct {
 		Due string `json:"due"`
 	}
-	if err := json.Unmarshal([]byte(shown), &rows); err != nil || len(rows) != 1 {
+	if err := json.Unmarshal([]byte(shown), &row); err != nil {
 		t.Fatalf("show --json: %v\n%s", err, shown)
 	}
-	if !endOfLocalDay(t, rows[0].Due, 2026, 11, 14) {
+	if !endOfLocalDay(t, row.Due, 2026, 11, 14) {
 		t.Errorf("severing moved the due:\n%s", shown)
 	}
 }

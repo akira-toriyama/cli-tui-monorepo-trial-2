@@ -44,28 +44,19 @@ type raw struct {
 	Next struct {
 		Lanes []string `toml:"lanes"`
 	} `toml:"next"`
-	Labels struct {
-		Required *bool `toml:"required"`
-	} `toml:"labels"`
 	Revisit struct {
 		StaleDays  *int     `toml:"stale_days"`
 		WatchLanes []string `toml:"watch_lanes"`
 	} `toml:"revisit"`
-	Review struct {
-		StaleAfterDays *int `toml:"stale_after_days"`
-	} `toml:"review"`
 	Lint struct {
-		ArchiveDone       *int     `toml:"archive_done"`
-		IgnoreCodes       []string `toml:"ignore_codes"`
-		ProvenanceMarkers []string `toml:"provenance_markers"`
-		// TitleScopeMarkers and StaleInboxDays are opt-in hygiene checks (empty /
-		// 0 = off): a title substring that means "this task's scope was narrowed
-		// in place — retire or split it", and a days threshold for work stuck in
-		// the intake lane. The marker words are the operator's vocabulary, like
-		// provenance_markers; the days are only a number — which lane is intake
-		// is [lanes].default, furrow's own role.
-		TitleScopeMarkers []string `toml:"title_scope_markers"`
-		StaleInboxDays    *int     `toml:"stale_inbox_days"`
+		ArchiveDone *int     `toml:"archive_done"`
+		IgnoreCodes []string `toml:"ignore_codes"`
+		// StaleInboxDays and EpicRequired are the opt-in checks (0 / false =
+		// off). The board hands each a number or a switch and nothing else: which
+		// lane is intake is [lanes].default and what an epic is is furrow's own, so
+		// neither carries a board's vocabulary (core.lintCodes' rule).
+		StaleInboxDays *int  `toml:"stale_inbox_days"`
+		EpicRequired   *bool `toml:"epic_required"`
 		// Severity is the [lint.severity] table: lint code -> "error" | "warn",
 		// a per-board override of a code's shipped level. A map decodes any code
 		// name; the LEVEL vocabulary is this package's to check (two literals),
@@ -81,9 +72,6 @@ type raw struct {
 		IgnoreLanes []string `toml:"ignore_lanes"`
 		Timezone    string   `toml:"timezone"`
 	} `toml:"due"`
-	// Alias is the board-level [alias] table: name -> a command string that
-	// `furrow <name> …` expands to, git-style. A map decodes any [alias] key.
-	Alias map[string]string `toml:"alias"`
 	// Mode is the board's MODE axis (ModeShared | ModeStandalone): does this
 	// board have a remote and co-writers? A string enum, not a bool, so BOTH
 	// poles have a name — the nameless half of the old `standalone` switch is
@@ -134,21 +122,7 @@ func LoadBytes(data []byte, path string) (*Config, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return c, append(boardTombstones(unknown), warn...), nil
-}
-
-// boardTombstones rewrites the unknown-key warning for a key that USED to
-// live in the board config and moved: a `[session]` table here is the
-// pre-#458 layout (the write guard's mode is per machine, so it lives in the
-// user-level config now), and a bare "unknown key" sent the operator to look
-// for a typo. A tombstone names where the key went, as label="auto"'s does.
-func boardTombstones(warn []string) []string {
-	for i, w := range warn {
-		if strings.Contains(w, `unknown key "session"`) || strings.Contains(w, `unknown key "session.`) {
-			warn[i] = w + " — [session] moved to the user-level config: `furrow config set --user session.<key> <value>` (furrow config path)"
-		}
-	}
-	return warn
+	return c, append(unknown, warn...), nil
 }
 
 // decodeSalvaging is decodeStrict with the clamp-don't-reject policy applied to
@@ -196,10 +170,8 @@ func decodeSalvaging(data []byte, v any, path string) ([]string, error) {
 		if bytes.HasPrefix(bytes.TrimSpace(blanked), []byte("[")) {
 			// The offending line is a TABLE HEADER — a `[lanes]` defined twice.
 			// Blanking it would not drop the table: its keys would fall into
-			// whatever table stands above, so `[lanes].default = "nope"` under
-			// a stray second `[lanes]` became the alias `default`, runnable,
-			// while the warning blamed "alias.names" (t-ge22). A document that
-			// says a table twice is malformed, and stays fatal.
+			// whatever table stands above and be read as that table's (t-ge22).
+			// A document that says a table twice is malformed, and stays fatal.
 			return nil, fmt.Errorf("%s:%d: %w — a table defined twice cannot be salvaged; merge the two %s sections", path, row, err, strings.TrimSpace(string(blanked)))
 		}
 		// go-toml points at the VALUE that failed, which for a multi-line
@@ -433,10 +405,6 @@ func fromRaw(r raw) (*Config, []string, error) {
 		}
 	}
 
-	if r.Labels.Required != nil {
-		c.LabelsRequired = *r.Labels.Required
-	}
-
 	// stale_days: a "days" knob like archive.older_than_days — 0 is valid (it
 	// disables the stale signal); only a negative value clamps to the default.
 	if r.Revisit.StaleDays != nil {
@@ -469,17 +437,6 @@ func fromRaw(r raw) (*Config, []string, error) {
 		c.RevisitWatchLanes = setOf(keep)
 	}
 
-	// [review].stale_after_days: a "days" knob like revisit.stale_days — 0 is
-	// valid (it disables the per-repo unreviewed nudge); only a negative value
-	// clamps to the default.
-	if r.Review.StaleAfterDays != nil {
-		if *r.Review.StaleAfterDays < 0 {
-			warn = append(warn, fmt.Sprintf("review.stale_after_days %d < 0; using %d", *r.Review.StaleAfterDays, defaultReviewStaleAfterDays))
-		} else {
-			c.ReviewStaleAfterDays = *r.Review.StaleAfterDays
-		}
-	}
-
 	// [lint].archive_done: a count knob — 0 (default) disables the archive nudge;
 	// a negative value clamps to 0 (disabled) with a warning.
 	if r.Lint.ArchiveDone != nil {
@@ -504,19 +461,6 @@ func fromRaw(r raw) (*Config, []string, error) {
 		c.LintIgnoreCodes = dedupeNonEmpty(codes)
 	}
 
-	// [lint].title_scope_markers: the board's scope-narrowing title vocabulary.
-	// Trimmed + deduped like provenance_markers; empty (the default) keeps the
-	// check off — the words ("残り:", "only:") are a board convention, not furrow's.
-	if len(r.Lint.TitleScopeMarkers) > 0 {
-		var markers []string
-		for _, m := range r.Lint.TitleScopeMarkers {
-			if t := strings.TrimSpace(m); t != "" {
-				markers = append(markers, t)
-			}
-		}
-		c.LintTitleScopeMarkers = dedupeNonEmpty(markers)
-	}
-
 	// [lint].stale_inbox_days: a "days" knob like revisit.stale_days — 0 (the
 	// default) keeps the check off; only a negative value clamps.
 	if r.Lint.StaleInboxDays != nil {
@@ -525,6 +469,11 @@ func fromRaw(r raw) (*Config, []string, error) {
 		} else {
 			c.LintStaleInboxDays = *r.Lint.StaleInboxDays
 		}
+	}
+
+	// [lint].epic_required: a switch; unset or false keeps epic-required off.
+	if r.Lint.EpicRequired != nil {
+		c.LintEpicRequired = *r.Lint.EpicRequired
 	}
 
 	// [lint.severity]: per-code level overrides. The level vocabulary (error |
@@ -547,40 +496,6 @@ func fromRaw(r raw) (*Config, []string, error) {
 			c.LintSeverity = map[string]string{}
 		}
 		c.LintSeverity[sc] = sl
-	}
-
-	// [lint].provenance_markers: the board's own provenance vocabulary. Trimmed +
-	// deduped like ignore_codes; empty (the default) keeps the check off, so a
-	// board that never opts in sees no new warning.
-	if len(r.Lint.ProvenanceMarkers) > 0 {
-		var markers []string
-		for _, m := range r.Lint.ProvenanceMarkers {
-			if t := strings.TrimSpace(m); t != "" {
-				markers = append(markers, t)
-			}
-		}
-		c.LintProvenanceMarkers = dedupeNonEmpty(markers)
-	}
-
-	// [alias]: keep only entries with a non-blank name AND a non-blank command
-	// (clamp-don't-reject — a half-written alias never breaks furrow, just drops
-	// with a warning `furrow lint` surfaces). Builtin-shadow refusal is the CLI's
-	// job (it owns the command set): a shadowing alias is inert because expansion
-	// checks builtins first, and lint warns about it there.
-	for _, name := range slices.Sorted(maps.Keys(r.Alias)) {
-		cmd := r.Alias[name]
-		if strings.TrimSpace(name) == "" {
-			warn = append(warn, "alias with an empty name; ignored")
-			continue
-		}
-		if strings.TrimSpace(cmd) == "" {
-			warn = append(warn, fmt.Sprintf("alias %q has an empty command; ignored", name))
-			continue
-		}
-		if c.Alias == nil {
-			c.Alias = map[string]string{}
-		}
-		c.Alias[name] = cmd
 	}
 
 	// mode: absent -> defaultMode (shared). An unrecognized value is clamped to

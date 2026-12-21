@@ -19,14 +19,20 @@ func newLintCmd() *cobra.Command {
 		Use:   "lint",
 		Short: "Check index<->body consistency, lanes, deps, links, assets, and config",
 		Long: "Validate the store: id shape, id uniqueness within each store and across\n" +
-			"the hot board and archive/, status lanes, body path, the index<->body\n" +
+			"the hot board and archive/, a shard still in an older layout's shape on a\n" +
+			"board that declares this one — shard-outdated (error: its lane is not read\n" +
+			"until `furrow upgrade --yes` converts it), lanes, the index<->body\n" +
 			"1:1 mapping, dep references and dependency cycles — dep-cycle\n" +
 			"(error), a dated task waiting on a dependency promised later than its own\n" +
-			"due (due-inversion, warn), the epic linkage — an open task filed under no\n" +
-			"box once the board has any (epic-required, error), under a missing box\n" +
-			"(epic-missing, error),\n" +
-			"or under a closed one (epic-closed, warn: the box closed with work left\n" +
-			"under it), and cycles in the epic dep graph (epic-dep-cycle, error),\n" +
+			"due (due-inversion, warn), the epic linkage — an open task filed under a\n" +
+			"missing epic (epic-missing, error),\n" +
+			"or under a closed one (epic-closed, warn: the epic closed with work left\n" +
+			"under it), or under one that shares no repo with it (epic-other-repo, warn:\n" +
+			"the task's repos and assignee repo against the epic's repos — the task is in\n" +
+			"another repo's epic, or the epic names repos its work does not touch; an\n" +
+			"epic's several such tasks are ONE finding, on the epic, naming them all; `add`\n" +
+			"and `set` say the same in a note when they file a task that way), and\n" +
+			"cycles in the epic dep graph (epic-dep-cycle, error),\n" +
 			"git conflict markers left in a body — conflict-marker, a half-merged progress\n" +
 			"record (error; `furrow sync` refuses to commit one, this catches the ones\n" +
 			"already on the board), dangling [[id]] body links (warn), reconcile gaps — an open task whose done\n" +
@@ -34,28 +40,32 @@ func newLintCmd() *cobra.Command {
 			"[revisit].watch_lanes lane (warn), asset hygiene — a body's\n" +
 			"asset reference whose file is missing (asset-missing), orphan and\n" +
 			"oversized assets (warn; a task's `refs` entries are verbatim pointers —\n" +
-			"file:line or URL — and are NEVER checked for existence), an outdated board layout —\n" +
-			"schema-outdated, i.e. writes are refused until `furrow upgrade` runs (warn,\n" +
-			"never an error: a read-only board is the legitimate middle of a flag day), and\n" +
+			"file:line or URL — and are NEVER checked for existence), and\n" +
 			"config clamp warnings.\n" +
-			"Exits 2 if any errors are found; warnings alone exit 0. --json prints the\n" +
+			"Exits 1 (kind lint-errors) if any errors are found; warnings alone exit 0.\n" +
+			"Exit 2 is a lint that did not run: an unknown --code, a board that needs\n" +
+			"`furrow upgrade`. --json prints the\n" +
 			"findings as ONE top-level array of {severity, code, id, message} on stdout\n" +
-			"(empty when the board is clean); with an error among them the exit-2\n" +
+			"(empty when the board is clean); with an error among them the lint-errors\n" +
 			"envelope goes to stderr beside it — read stdout for the findings and the\n" +
-			"exit code for the verdict.\n\n" +
+			"kind for the verdict.\n\n" +
 			"Every problem carries a stable kebab-case `code` — branch on that, never on the\n" +
 			"message (the `id` field is contextual: a task id, an epic id, a shard\n" +
 			"filename stem (shard-misnamed), an asset name, an `owner/repo`, `meta`,\n" +
-			"`alias`, `archive`, `config`, `global-config`, or `board` — the id of the\n" +
+			"`archive`, `config`, `global-config`, or `board` — the id of the\n" +
 			"folded epic-no-active row that names several idle repos).\n\n" +
 			"Narrow the output with --code (allow-list), --exclude-code (deny-list; wins\n" +
 			"over --code), and --severity error|warn (exact level). An unknown --code /\n" +
 			"--exclude-code token is exit 2 with the known codes as candidates (a closed\n" +
 			"vocabulary, like a lane). Config's [lint].ignore_codes suppresses codes on\n" +
 			"every run (an unknown entry there only warns — clamp-don't-reject), and the\n" +
-			"[lint.severity] table re-levels one per board (`due-overdue = \"warn\"` where\n" +
-			"no CI consumes the red; promoting a warn to error also works) — every\n" +
-			"consumer, this exit code included, sees the effective level. THE FILTER\n" +
+			"[lint.severity] table re-levels one per board (`due-overdue = \"error\"` where\n" +
+			"a scheduled CI run should go red on a passed date; demoting an error to\n" +
+			"warn also works) — every consumer, this exit code included, sees the\n" +
+			"effective level. Two checks are off until the board's config switches\n" +
+			"them on: [lint].stale_inbox_days (stale-inbox, warn) and\n" +
+			"[lint].epic_required (epic-required, error: an open task filed under no\n" +
+			"epic, once the board has one). THE FILTER\n" +
 			"DRIVES THE EXIT CODE: a problem filtered out is treated as if lint never found\n" +
 			"it, so excluding or ignoring the last error exits 0 (the point — silence a\n" +
 			"permanently-dead check so it stops reddening CI), and --severity warn always\n" +
@@ -97,13 +107,9 @@ func newLintCmd() *cobra.Command {
 				}
 			}
 
-			// A board [alias] that shadows a builtin is inert; the CLI owns the
-			// command set, so it raises that finding and hands it to the app to
-			// level, filter and sort with the rest. The filter drives BOTH the
-			// printout AND the exit code — a problem removed by it is as if lint
-			// never found it (see the Long help).
-			ps, hasErrors, err := a.LintFiltered(app.LintFilter{Codes: codes, ExcludeCodes: exclude, Severity: severity},
-				aliasShadowProblems(cmd.Root(), a.Cfg.Alias)...)
+			// The filter drives BOTH the printout AND the exit code — a problem
+			// removed by it is as if lint never found it (see the Long help).
+			ps, hasErrors, err := a.LintFiltered(app.LintFilter{Codes: codes, ExcludeCodes: exclude, Severity: severity})
 			if err != nil {
 				return err
 			}
@@ -121,9 +127,12 @@ func newLintCmd() *cobra.Command {
 				}
 			})
 			if hasErrors {
-				// Errors make lint fail (validation), but we already printed the
-				// findings, so return a quiet error that only sets the exit code.
-				return &core.Error{Code: core.CodeValidation, Kind: core.KindValidation, Msg: "lint found errors"}
+				// The lint RAN and its verdict is negative: exit 1 under a kind
+				// of its own, as doctor's is. Exit 2 stays "the lint did not
+				// run" (an unknown --code, an outdated board), so a gate can
+				// tell a board with errors from a call it has to fix. The
+				// findings are already on stdout; this only carries the verdict.
+				return &core.Error{Code: core.CodeUnhealthy, Kind: core.KindLintErrors, Msg: "lint found errors"}
 			}
 			return nil
 		},
@@ -135,7 +144,7 @@ func newLintCmd() *cobra.Command {
 }
 
 // splitCSV flattens a repeatable comma-OR flag (--code, --exclude-code) into a
-// trimmed, empty-dropped slice — the same "-s a,b == -s a -s b" union the lane
+// trimmed, empty-dropped slice — the same "--lane a,b == --lane a --lane b" union the lane
 // filter uses, kept here rather than in the app so the code vocabulary check
 // (validateLintCodes) can run on a clean token list before the store is even read.
 func splitCSV(vals []string) []string {

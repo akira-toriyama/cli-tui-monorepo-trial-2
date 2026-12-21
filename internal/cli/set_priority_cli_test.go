@@ -9,29 +9,29 @@ import (
 // setEnv is the slice of the set mutation envelope these tests read.
 type setEnv struct {
 	After struct {
-		Status   string `json:"status"`
+		Status   string `json:"lane"`
 		Priority int    `json:"priority"`
 	} `json:"after"`
 	Changed    []string `json:"changed"`
 	Renumbered []struct {
 		ID   string `json:"id"`
-		From int    `json:"from"`
-		To   int    `json:"to"`
+		From int    `json:"from_priority"`
+		To   int    `json:"to_priority"`
 	} `json:"renumbered"`
 }
 
 func TestSetLanePlusPositionCLI(t *testing.T) {
 	initStore(t)
-	addTask(t, "b", "-s", "ready")      // ready: 100
-	c := addTask(t, "c", "-s", "ready") // ready: 110
+	addTask(t, "b", "--lane", "ready")      // ready: 100
+	c := addTask(t, "c", "--lane", "ready") // ready: 110
 	x := addTask(t, "x")
 
-	got, code := run(t, "--json", "set", x, "-s", "ready", "--before", c)
+	got, code := run(t, "--json", "set", x, "--lane", "ready", "--before", c)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, got)
 	}
 	var env setEnv
-	if err := json.Unmarshal(showOne(t, got), &env); err != nil {
+	if err := json.Unmarshal(soleElement(t, got), &env); err != nil {
 		t.Fatal(err)
 	}
 	if env.After.Status != "ready" || env.After.Priority != 105 {
@@ -41,8 +41,8 @@ func TestSetLanePlusPositionCLI(t *testing.T) {
 	for _, ch := range env.Changed {
 		has[ch] = true
 	}
-	if !has["status"] || !has["priority"] {
-		t.Errorf("changed = %v, want both status and priority", env.Changed)
+	if !has["lane"] || !has["priority"] {
+		t.Errorf("changed = %v, want both lane and priority", env.Changed)
 	}
 	var raw map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(got), &raw)
@@ -53,22 +53,22 @@ func TestSetLanePlusPositionCLI(t *testing.T) {
 
 func TestSetRelativeRespaceCLI(t *testing.T) {
 	initStore(t)
-	b := addTask(t, "b", "-s", "ready")
-	c := addTask(t, "c", "-s", "ready")
+	b := addTask(t, "b", "--lane", "ready")
+	c := addTask(t, "c", "--lane", "ready")
 	x := addTask(t, "x")
-	if _, code := run(t, "reorder", b, "10"); code != 0 {
-		t.Fatal("seed reorder failed")
+	if _, code := run(t, "set", b, "--priority", "10"); code != 0 {
+		t.Fatal("seed set --priority failed")
 	}
-	if _, code := run(t, "reorder", c, "11"); code != 0 {
-		t.Fatal("seed reorder failed")
+	if _, code := run(t, "set", c, "--priority", "11"); code != 0 {
+		t.Fatal("seed set --priority failed")
 	}
 
-	got, code := run(t, "--json", "set", x, "-s", "ready", "--before", c)
+	got, code := run(t, "--json", "set", x, "--lane", "ready", "--before", c)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, got)
 	}
 	var env setEnv
-	if err := json.Unmarshal(showOne(t, got), &env); err != nil {
+	if err := json.Unmarshal(soleElement(t, got), &env); err != nil {
 		t.Fatal(err)
 	}
 	if env.After.Priority != 110 {
@@ -84,14 +84,14 @@ func TestSetRelativeRespaceCLI(t *testing.T) {
 
 func TestSetPriorityCLIValidation(t *testing.T) {
 	initStore(t)
-	b := addTask(t, "b", "-s", "ready")
+	b := addTask(t, "b", "--lane", "ready")
 	x := addTask(t, "x")
 
 	// --priority is exclusive with --before/--after (cobra-enforced).
 	if _, code := run(t, "set", x, "--priority", "5", "--before", b); code != 2 {
 		t.Errorf("priority+before: exit %d, want 2", code)
 	}
-	// A relative target outside the destination lane is refused (no -s: the
+	// A relative target outside the destination lane is refused (no --lane: the
 	// destination is x's own lane).
 	if _, code := run(t, "set", x, "--before", b); code != 2 {
 		t.Errorf("cross-lane target: exit %d, want 2", code)
@@ -102,7 +102,7 @@ func TestSetPriorityCLIValidation(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, got)
 	}
 	var env setEnv
-	if err := json.Unmarshal(showOne(t, got), &env); err != nil {
+	if err := json.Unmarshal(soleElement(t, got), &env); err != nil {
 		t.Fatal(err)
 	}
 	if env.After.Priority != 7 {
@@ -110,27 +110,27 @@ func TestSetPriorityCLIValidation(t *testing.T) {
 	}
 }
 
-// `set --add-label` and `label --add` edit the SAME field, so they must split a
+// `set --add-label` and `add -l` write the SAME field, so they must split a
 // value the same way. As a StringArray flag, `set --add-label "a,b"` stored the
 // single label "a,b" — which no read filter can ever match, since `-l "a,b"`
 // means "a OR b". The write produced data unreachable by the tool that wrote it.
-func TestSetLabelFlagsSplitOnCommaLikeLabelAdd(t *testing.T) {
+//
+// bite-exempt: characterisation — both flags already split; the test's other
+// writer was `label --add`, which is gone.
+func TestSetLabelFlagsSplitOnCommaLikeAdd(t *testing.T) {
 	initStore(t)
 	viaSet := addTask(t, "via set")
-	viaLabel := addTask(t, "via label")
+	viaAdd := addTask(t, "via add", "-l", "a,b")
 
 	if _, code := run(t, "set", viaSet, "--add-label", "a,b"); code != 0 {
 		t.Fatalf("set --add-label exit = %d", code)
-	}
-	if _, code := run(t, "label", viaLabel, "--add", "a,b"); code != 0 {
-		t.Fatalf("label --add exit = %d", code)
 	}
 
 	out, code := run(t, "--json", "ls", "-l", "a")
 	if code != 0 {
 		t.Fatalf("ls -l a exit = %d:\n%s", code, out)
 	}
-	for _, id := range []string{viaSet, viaLabel} {
+	for _, id := range []string{viaSet, viaAdd} {
 		if !strings.Contains(out, id) {
 			t.Errorf("-l a must find %s — a comma value must become two labels:\n%s", id, out)
 		}

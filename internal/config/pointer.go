@@ -10,8 +10,9 @@ import (
 // counterpart to a repo-local .furrow.
 type Pointer struct {
 	Board string // path to the central .furrow (relative to the pointer file, ~, or absolute)
-	// DefaultRepo scopes the repo to one owner/repo: unioned into a task's
-	// repos on add and auto-filtered on reads. "auto" derives it from the
+	// DefaultRepo scopes the repo to one owner/repo: where `add` files a task
+	// (or, beside an explicit -r elsewhere, who works it) and auto-filtered on
+	// reads. "auto" derives it from the
 	// pointer's checkout (git origin URL); "" = redirect only.
 	DefaultRepo string
 }
@@ -19,18 +20,14 @@ type Pointer struct {
 type rawPointer struct {
 	Board       string `toml:"board"`
 	DefaultRepo string `toml:"default_repo"`
-	// DefaultLabel is the RETIRED pre-repos key, decoded only to warn about it
-	// (a tombstone, not a compat shim): silently ignoring it would silently
-	// un-scope the repo.
-	DefaultLabel string `toml:"default_label"`
 }
 
 // LoadPointer parses a .furrow-pointer.toml. Unlike config.Load it does NOT
 // clamp the essentials: a pointer with no board is useless and a malformed
 // pointer must fail loudly rather than silently send writes to the wrong
-// store. The warnings are stderr-bound notes — the retired default_label
-// tombstone, and any unknown key (strict decode, named with its line, same as
-// Load — a typo'd optional key must not vanish silently even here).
+// store. The warnings are stderr-bound notes: any unknown key (strict decode,
+// named with its line, same as Load — a typo'd optional key must not vanish
+// silently even here).
 // Resolving the board path (relative/~/abs) and checking it exists is the
 // caller's job — only the caller knows the pointer file's directory.
 func LoadPointer(path string) (*Pointer, []string, error) {
@@ -47,9 +44,6 @@ func LoadPointer(path string) (*Pointer, []string, error) {
 	}
 	if r.Board == "" {
 		return nil, nil, fmt.Errorf("pointer is missing required key `board`")
-	}
-	if r.DefaultLabel != "" {
-		warn = append(warn, fmt.Sprintf("%s: default_label was replaced by default_repo; update the pointer (key ignored)", path))
 	}
 	return &Pointer{Board: r.Board, DefaultRepo: r.DefaultRepo}, warn, nil
 }

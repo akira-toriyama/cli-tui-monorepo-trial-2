@@ -34,7 +34,7 @@ func TestUnarchiveRoundTrip(t *testing.T) {
 	if e.Before != nil || e.After == nil || !e.Unarchived {
 		t.Fatalf("envelope = %+v, want before:null + unarchived:true", e)
 	}
-	if e.After.Status != "done" || e.After.Closed == nil {
+	if e.After.Lane != "done" || e.After.Closed == nil {
 		t.Errorf("restored task = %+v, want done lane with the closed stamp preserved", e.After)
 	}
 
@@ -98,8 +98,8 @@ func TestUnarchiveFinishingAnInterruptedMoveChangesNothing(t *testing.T) {
 	}
 
 	const retitled = "retitled after the interruption"
-	if out, code := run(t, "retitle", id, retitled); code != 0 {
-		t.Fatalf("retitle: exit %d\n%s", code, out)
+	if out, code := run(t, "set", id, "--title", retitled); code != 0 {
+		t.Fatalf("set --title: exit %d\n%s", code, out)
 	}
 
 	out, code := run(t, "unarchive", id, "--json")
@@ -136,10 +136,9 @@ func TestMutatorMissHintsArchived(t *testing.T) {
 
 	for name, args := range map[string][]string{
 		"move (batch funnel)":   {"move", id, "inbox"},
-		"set (batch funnel)":    {"set", id, "-s", "inbox"},
+		"set (batch funnel)":    {"set", id, "--lane", "inbox"},
 		"note (single funnel)":  {"note", id, "progress line"},
-		"value (single funnel)": {"value", id, "3"},
-		"dep --list (read)":     {"dep", id, "--list"},
+		"check (single funnel)": {"check", id, "--add", "one"},
 	} {
 		fe, _ := runErr(t, args...)
 		if fe == nil || fe.Code != core.CodeNotFound {

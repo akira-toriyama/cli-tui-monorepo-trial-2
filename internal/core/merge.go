@@ -13,15 +13,15 @@ import (
 // `furrow sync` runs when a pull --rebase stops on a shard both sides wrote.
 //
 // Why it exists: every write stamps `updated`, so two writes to the same shard
-// conflict TEXTUALLY even when they touch unrelated fields — the task-status
-// bot closing a task (status / closed / updated) one second before a session
+// conflict TEXTUALLY even when they touch unrelated fields — the task-lane
+// bot closing a task (lane / closed / updated) one second before a session
 // ticks its checklist (checklist / updated) stalled a whole shared board's
 // pushes for a quarter of an hour (t-v1fg). Bodies have git's union driver for
 // this; JSON cannot be unioned by lines, so the merge is done here, per key,
 // on the parsed object.
 //
 // Why the key grain and nothing finer: a top-level key is the unit furrow
-// writes (one command sets `status`, `labels`, `checklist` whole), so "did this
+// writes (one command sets `lane`, `labels`, `checklist` whole), so "did this
 // side change the key" is exactly "did this side's command touch the field". A
 // deeper merge (per checklist row, per label) would have to guess at the
 // semantics of a value; this one only ever compares bytes and defers the rest
@@ -35,26 +35,23 @@ type ShardKind int
 const (
 	ShardTask ShardKind = iota // tasks/<id>.json and archive/tasks/<id>.json
 	ShardEpic                  // epics/<id>.json
-	ShardRepo                  // repos/<name>.json
 )
 
 // mergeTimestamps names the keys whose both-sides-changed case is a CLOCK
 // disagreement rather than a disagreement about the task, and how it resolves:
 // `updated` is advanced by every write, so the later stamp is the truthful
-// "last written"; the review stamps (a task's or box's `reviewed`, a repo
-// record's `last_reviewed` / `last_agent_reviewed`) are the same kind of clock
-// — `review` can only ever press "now", so two reviews are one review, the
-// later one; `closed` set by both sides means both closed it, and the first
-// close is when it was closed (the double-`done` of a PR footer and a session
-// closing the same task). Anything else that both sides set to different
-// values is a real conflict — and so is ANY `closed` difference on a shard any
-// side of which carries a `repeat` rule (see repeatCloseConflict).
+// "last written"; an epic's `activated` is the same kind of clock (`epic
+// activate` can only ever press "now", and the field says when the epic was
+// LAST activated, so two activations are one, the later); `closed` set by
+// both sides means both closed it, and the first close is when it was closed
+// (the double-`done` of a PR footer and a session closing the same task).
+// Anything else that both sides set to different values is a real conflict —
+// and so is ANY `closed` difference on a shard any side of which carries a
+// `repeat` rule (see repeatCloseConflict).
 var mergeTimestamps = map[string]func(a, b time.Time) time.Time{
-	"updated":             latestStamp,
-	"reviewed":            latestStamp,
-	"last_reviewed":       latestStamp,
-	"last_agent_reviewed": latestStamp,
-	"closed":              earliestStamp,
+	"updated":   latestStamp,
+	"closed":    earliestStamp,
+	"activated": latestStamp,
 }
 
 func latestStamp(a, b time.Time) time.Time {
@@ -85,9 +82,7 @@ func earliestStamp(a, b time.Time) time.Time {
 // field a side left at its zero value (an explicit null, an omitted key) is
 // "unchanged" there and the other side's value lands. Against a literally empty
 // base every null-vs-value pair read as two different changes, and two clones
-// whose first act on the same repo was one human and one agent review could
-// never sync again — neither clone could set the other side's stamp, since
-// `review` only presses "now" (the field-wise merge's one dead end).
+// that had each written the same new shard could never sync again.
 //
 // merged is written through the kind's own decoder and encoder, so the result
 // is byte-for-byte what furrow itself would have written: canonical key order,
@@ -134,6 +129,13 @@ func MergeShard(kind ShardKind, base, ours, theirs []byte) (merged []byte, confl
 			v = tv
 		case bytes.Equal(tv, bv): // only ours changed
 			v = ov
+		case k == "claim":
+			pick, ok := mergeClaim(ov, tv)
+			if !ok {
+				conflicts = append(conflicts, k)
+				continue
+			}
+			v = pick
 		default:
 			pick, ok := mergeTimestamps[k]
 			if !ok {
@@ -171,6 +173,98 @@ func MergeShard(kind ShardKind, base, ours, theirs []byte) (merged []byte, confl
 	return merged, nil, nil
 }
 
+// mergeClaim settles a task's `claim` when both sides changed it, to
+// different values. It never conflicts on two well-formed sides, because a
+// claim conflict has no remedy: the operator cannot write the other side's
+// claim (`claim` signs with the caller's own name and stamps its own
+// deadline), so the sync that hit one could never push again. The answer
+// depends on the two values alone, so both machines compute the same one:
+//
+//   - one side holds a claim and the other holds none (it released, or the
+//     base's claim was dropped): the claim stays. A release that crossed a
+//     claim it never saw did not release THAT claim.
+//   - both hold the same name's claim (it claimed again on both machines):
+//     the later deadline — one holder, and the last word on how long.
+//   - two names: the claim with the EARLIER deadline. Every claim runs
+//     ClaimTTL from when it was taken, so that is the claim taken first — the
+//     rule one machine applies when it refuses the second `claim` — unless
+//     its holder had claimed again before the two met, which the shard does
+//     not record. An exact tie goes to the name that sorts first, only so
+//     that it goes the same way on both machines.
+//
+// The rule reads no clock: the claim it keeps can be one that has run out,
+// and then the task is free for the next `claim`. ok is false when a side's
+// value is not a claim at all (a hand edit); that one is a conflict like any
+// other field. The losing side learns of it from a sync — its own, when that
+// is the one merging (MergedClaim's caller), or its next pull
+// (app.incomingChanges): the merge is a write nobody typed.
+func mergeClaim(ours, theirs json.RawMessage) (json.RawMessage, bool) {
+	o, oHeld, ok := rawClaim(ours)
+	if !ok {
+		return nil, false
+	}
+	t, tHeld, ok := rawClaim(theirs)
+	if !ok {
+		return nil, false
+	}
+	switch {
+	case !oHeld:
+		return theirs, true
+	case !tHeld:
+		return ours, true
+	case o.By == t.By:
+		if t.Until.After(o.Until) {
+			return theirs, true
+		}
+		return ours, true
+	case t.Until.Before(o.Until), t.Until.Equal(o.Until) && t.By < o.By:
+		return theirs, true
+	}
+	return ours, true
+}
+
+// ClaimOutcome is what a field-grain merge made of a claim one side wrote:
+// Kept is the claim the merged shard carries, and Lost the claim that side
+// had written in its place (nil when what it wrote was a release).
+type ClaimOutcome struct {
+	Kept Claim
+	Lost *Claim
+}
+
+// MergedClaim reports what the merge of one task shard did to the claim that
+// local wrote: nil when local did not change the claim from base, or when the
+// merged shard carries what local wrote (the same holder — a later deadline
+// of its own is not a loss). Otherwise the merge kept another holder's claim
+// over local's claim or release, and the caller owes its operator a line.
+// Shards that do not parse report nil: MergeShard has refused them already.
+func MergedClaim(base, local, merged []byte) *ClaimOutcome {
+	value := func(shard []byte) (json.RawMessage, Claim, bool, bool) {
+		obj, err := rawObject(shard)
+		if err != nil {
+			return nil, Claim{}, false, false
+		}
+		c, held, ok := rawClaim(obj["claim"])
+		return compactValue(obj["claim"]), c, held, ok
+	}
+	bRaw, _, _, ok := value(base)
+	if !ok {
+		return nil
+	}
+	lRaw, l, lHeld, ok := value(local)
+	if !ok || bytes.Equal(bRaw, lRaw) {
+		return nil
+	}
+	_, m, mHeld, ok := value(merged)
+	if !ok || !mHeld || (lHeld && l.By == m.By) {
+		return nil
+	}
+	out := &ClaimOutcome{Kept: m}
+	if lHeld {
+		out.Lost = &l
+	}
+	return out
+}
+
 // repeatCloseConflict reports whether ANY of the three shards carries a repeat
 // rule, in which case a `closed` that differs between the sides is a conflict
 // however it differs — never a clock to resolve, never a one-sided change to
@@ -200,8 +294,6 @@ func emptyShard(kind ShardKind) ([]byte, error) {
 		return MarshalTask(&Task{})
 	case ShardEpic:
 		return MarshalEpic(&Epic{})
-	case ShardRepo:
-		return MarshalRepo(&RepoRecord{})
 	}
 	return nil, Internalf("", "merge: unknown shard kind %d", kind)
 }
@@ -244,6 +336,25 @@ func SettleFromTip(ours, theirs, tip []byte, fields []string) (settledTheirs []b
 		return nil, false, err
 	}
 	return out, true, nil
+}
+
+// ShardFieldValues prints the value a shard carries for each of fields, as
+// compact JSON ("in-progress" with its quotes, 3, ["a","b"]), for the message
+// that names a field two sides set differently: the reader decides between two
+// values, and should not have to print a shard to learn them. A key the shard
+// does not carry is absent from the result.
+func ShardFieldValues(data []byte, fields []string) (map[string]string, error) {
+	o, err := rawObject(data)
+	if err != nil {
+		return nil, Validationf("", "shard is not a JSON object: %v", err)
+	}
+	out := make(map[string]string, len(fields))
+	for _, k := range fields {
+		if v, ok := o[k]; ok {
+			out[k] = string(compactValue(v))
+		}
+	}
+	return out, nil
 }
 
 // ChangedShardFields lists the top-level keys whose value differs between two
@@ -352,15 +463,6 @@ func canonicalShard(kind ShardKind, data []byte) ([]byte, error) {
 			return nil, Validationf("", "merge: result has no id")
 		}
 		return MarshalEpic(e)
-	case ShardRepo:
-		r, err := UnmarshalRepo(data)
-		if err != nil {
-			return nil, err
-		}
-		if r.Repo == "" {
-			return nil, Validationf("", "merge: result names no repo")
-		}
-		return MarshalRepo(r)
 	}
 	return nil, Internalf("", "merge: unknown shard kind %d", kind)
 }

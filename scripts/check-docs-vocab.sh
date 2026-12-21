@@ -47,7 +47,7 @@
 # doc's enumeration cannot be checked this way, the better fix is usually to stop
 # enumerating: replace the list with a pointer at the registry, the way
 # core.Problem's doc now does. An unlisted enumeration is a future finding.
-# Keys BELOW a config section ([lint].provenance_markers and friends) are
+# Keys BELOW a config section ([lint].stale_inbox_days and friends) are
 # deliberately OUT of the guard's scope: the docs point at the canonical
 # config.toml instead of copying subkeys, and the init-template byte-diff in
 # check-live.sh guards that file.
@@ -268,7 +268,7 @@ check_claim() {
   #     "allow-list" and "deny-list", which match a kebab shape perfectly and are
   #     not codes. Identifiers are written in backticks here; prose is not.
   #   * Tokenized INSIDE the span, not span-per-token: CLAUDE.md documents the
-  #     revisit summary as one span, `{dep_done:[ids], stale:[ids], …}`, so
+  #     revisit summary as one span, `{dep-done:[ids], stale:[ids], …}`, so
   #     treating a span as a single token found nothing there and the claim was
   #     refused as vacuous. Splitting keeps `-` attached to the token on purpose —
   #     that is what leaves `--exclude-code` starting with a dash and therefore
@@ -276,18 +276,17 @@ check_claim() {
   #     candidate in the very region that lists lint codes.
   #   * A shape, declared per claim. Measured across the real docs, a kebab shape
   #     (`-` required) over the lint-code regions yields 7 and 3 candidates with
-  #     ZERO non-members, and a snake shape over the revisit regions 6 with zero
-  #     — but `commands`, whose members are plain lowercase words, yields `list`
-  #     as a false positive (the command is `ls`; "list" is just an English
-  #     word). So this direction is only sound for a vocabulary whose members are
-  #     shape-distinctive, and requiring the shape in the claim is what stops
-  #     someone declaring it for one that is not.
+  #     ZERO non-members — but `commands`, whose members are plain lowercase
+  #     words, yields `list` as a false positive (the command is `ls`; "list"
+  #     is just an English word). So this direction is only sound for a
+  #     vocabulary whose members are shape-distinctive, and requiring the shape
+  #     in the claim is what stops someone declaring it for one that is not.
   if [ "$cc_dir" != complete ]; then
     # Flatten the region to ONE line and drop runs of 2+ backticks first. Both
     # steps fix a way the naive extraction silently lied, and both were found by
     # running it:
     #   * grep is line-oriented, so a code span that WRAPS — CLAUDE.md documents
-    #     the revisit summary as `{dep_done:[ids], stale:[ids], …}` across three
+    #     the revisit summary as `{dep-done:[ids], stale:[ids], …}` across three
     #     lines — is never matched at all, and the claim was refused as vacuous
     #     while the region in fact named every key.
     #   * a run of 3 backticks is prose in this repo (README says markers inside
@@ -324,7 +323,7 @@ check_claim() {
     cc_dead=""
     for cc_token in $cc_tokens; do
       # `--` because a candidate may begin with a dash: without it, grep reads a
-      # token like `--drafts` as its own option and prints a usage error while
+      # token like `--all` as its own option and prints a usage error while
       # reporting the token as unknown. Measured, not hypothetical.
       printf '%s\n' "$cc_members" | grep -qxF -- "$cc_token" || cc_dead="$cc_dead $cc_token"
     done
@@ -372,10 +371,10 @@ self_test() {
 
   # For the subset direction the candidates must be BACKTICKED, and one fixture
   # names a member that does not exist (the rename/delete failure mode).
-  st_snake='^[a-z]+(_[a-z]+)+$'
-  st_shaped="$(printf '%s\n' "$st_members" | grep -E -- "$st_snake")"
+  st_kebab='^[a-z]+(-[a-z]+)+$'
+  st_shaped="$(printf '%s\n' "$st_members" | grep -E -- "$st_kebab")"
   st_fixture "$(printf '%s\n' "$st_shaped" | sed 's/^/`/; s/$/`/')" "$st_dir/live.md"
-  st_fixture "$(printf '%s\n' "$st_shaped" | sed 's/^/`/; s/$/`/'; echo '`no_such_signal`')" "$st_dir/dead.md"
+  st_fixture "$(printf '%s\n' "$st_shaped" | sed 's/^/`/; s/$/`/'; echo '`no-such-signal`')" "$st_dir/dead.md"
 
   st_fail() {
     echo "✖ SELF-TEST: $1" >&2
@@ -421,28 +420,28 @@ self_test() {
   fi
 
   # 7. subset: a region naming only LIVE members passes — even though it is
-  #    missing the members that have no snake shape. Requiring completeness here
+  #    missing the members that have no kebab shape. Requiring completeness here
   #    is exactly the false alarm this direction exists to avoid.
-  check_claim subset revisit-codes "$st_snake" "$st_dir/live.md" "$st_start" "$st_end" 2>"$st_dir/err" ||
+  check_claim subset revisit-codes "$st_kebab" "$st_dir/live.md" "$st_start" "$st_end" 2>"$st_dir/err" ||
     st_fail "a partial list of live members was reported as drifting: $(cat "$st_dir/err")"
 
   # 8. subset: a region naming a member that does NOT exist must fail and name
   #    it — the rename/delete rot that `complete` structurally cannot see.
-  if check_claim subset revisit-codes "$st_snake" "$st_dir/dead.md" "$st_start" "$st_end" 2>"$st_dir/err"; then
-    st_fail "a region naming the nonexistent member 'no_such_signal' was reported as clean"
+  if check_claim subset revisit-codes "$st_kebab" "$st_dir/dead.md" "$st_start" "$st_end" 2>"$st_dir/err"; then
+    st_fail "a region naming the nonexistent member 'no-such-signal' was reported as clean"
   fi
-  grep -q -- 'no_such_signal' "$st_dir/err" ||
+  grep -q -- 'no-such-signal' "$st_dir/err" ||
     st_fail "a dead member was detected but the message does not name it"
 
   # 9. subset with nothing to check must FAIL, not go green forever. The complete
   #    fixture has no backticks, so no candidate matches the shape.
-  if check_claim subset revisit-codes "$st_snake" "$st_dir/complete.md" "$st_start" "$st_end" 2>/dev/null; then
+  if check_claim subset revisit-codes "$st_kebab" "$st_dir/complete.md" "$st_start" "$st_end" 2>/dev/null; then
     st_fail "a subset claim with no candidate token was reported as clean"
   fi
 
   # 10. both: fails on a missing member AND on a dead one, so upgrading a claim
   #     never silently loses the completeness half.
-  if check_claim both revisit-codes "$st_snake" "$st_dir/dead.md" "$st_start" "$st_end" 2>/dev/null; then
+  if check_claim both revisit-codes "$st_kebab" "$st_dir/dead.md" "$st_start" "$st_end" 2>/dev/null; then
     st_fail "a 'both' claim passed on a region that is incomplete AND names a dead member"
   fi
 
@@ -452,10 +451,10 @@ self_test() {
   if check_claim subset revisit-codes '' "$st_dir/live.md" "$st_start" "$st_end" 2>/dev/null; then
     st_fail "a subset claim with an empty shape was accepted"
   fi
-  if check_claim complete revisit-codes "$st_snake" "$st_dir/complete.md" "$st_start" "$st_end" 2>/dev/null; then
+  if check_claim complete revisit-codes "$st_kebab" "$st_dir/complete.md" "$st_start" "$st_end" 2>/dev/null; then
     st_fail "a complete claim carrying a shape was accepted"
   fi
-  if check_claim sideways revisit-codes "$st_snake" "$st_dir/live.md" "$st_start" "$st_end" 2>/dev/null; then
+  if check_claim sideways revisit-codes "$st_kebab" "$st_dir/live.md" "$st_start" "$st_end" 2>/dev/null; then
     st_fail "an unknown direction was accepted"
   fi
 
@@ -509,8 +508,8 @@ while IFS='|' read -r dir vocab shape file start end; do
 done <<'CLAIMS'
 complete|commands||CLAUDE.md|^- Canonical commands:|^  \*\*`furrow brief \[--json\]`
 complete|config-keys||CLAUDE.md|^`furrow lint` surfaces\. Read it through `internal/config`|^### Schema
-complete|config-keys||docs/architecture.md|^Sections and their defaults:|^`status` is just a lane
-complete|config-keys||README.md|^## Configuration|^A board `\[alias\]` names
+complete|config-keys||docs/architecture.md|^Sections and their defaults:|^`lane` is just a name
+complete|config-keys||README.md|^## Configuration|^`mode` \(`"shared"`, the default
 complete|modes||CLAUDE.md|^## What this is|^## Build / run
 complete|layouts||CLAUDE.md|^## What this is|^## Build / run
 complete|modes||README.md|^## Two questions, four shapes|^## Quickstart
@@ -521,9 +520,9 @@ complete|query-qualifiers||README.md|^- \*\*qualifiers\*\*|^- \*\*presence\*\*
 complete|query-presence||README.md|^- \*\*presence\*\*|^- \*\*computed flags\*\*
 complete|query-is||README.md|^- \*\*computed flags\*\*|^- \*\*free text\*\*
 complete|repeat-spellings||README.md|^- \*\*`add`\*\*|^- \*\*`ls`\*\*
-complete|incoming-kinds||internal/cli/cmd_sync.go|^.*progress object \{committed, pulled|^.*revisit summary \(repo-scoped counts
-complete|sync-progress-keys||internal/cli/cmd_sync.go|^.*progress object \{committed, pulled|^.*revisit summary \(repo-scoped counts
-subset|lint-codes|^[a-z]+(-[a-z]+)+$|README.md|^- \*\*`lint`\*\* — every finding carries|^- \*\*`migrate`\*\*
+complete|incoming-kinds||internal/cli/cmd_sync.go|^.*progress object \{committed, pulled|^.*What rides along: after a successful sync
+complete|sync-progress-keys||internal/cli/cmd_sync.go|^.*progress object \{committed, pulled|^.*What rides along: after a successful sync
+subset|lint-codes|^[a-z]+(-[a-z]+)+$|README.md|^- \*\*`lint`\*\* — every finding carries|^---$
 # doctor-codes is registered in `furrow vocab` but deliberately UNCLAIMED: every
 # doc region that names doctor codes (README's doctor bullet, CLAUDE.md's,
 # glossary's) also names `doctor-unhealthy` — an ERROR KIND, kebab-shaped, not a

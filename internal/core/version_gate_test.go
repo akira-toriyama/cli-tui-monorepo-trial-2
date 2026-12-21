@@ -24,11 +24,11 @@ func TestCheckSchemaVersion(t *testing.T) {
 		t.Errorf("exit code = %d, want %d (internal)", got, CodeInternal)
 	}
 	// CI-agnostic on purpose (core is pure): the fix is stated as "update furrow",
-	// not "bump the sync-task-status.yml pin" — presentation adds any CI specifics.
+	// not "bump the sync-task-lane.yml pin" — presentation adds any CI specifics.
 	if !strings.Contains(err.Error(), "update furrow") {
 		t.Errorf("message should tell the agent the fix (update furrow): %q", err.Error())
 	}
-	if strings.Contains(err.Error(), "sync-task-status.yml") {
+	if strings.Contains(err.Error(), "sync-task-lane.yml") {
 		t.Errorf("core is pure and must not name a CI workflow: %q", err.Error())
 	}
 	fe := AsError(err)
@@ -86,5 +86,25 @@ func TestCheckWritable(t *testing.T) {
 				t.Errorf("details = %#v, want board_schema=%d binary_schema=%d", fe.Details, tt.board, SchemaVersion)
 			}
 		})
+	}
+}
+
+// CheckUpgradable is `furrow upgrade`'s floor: the floor itself and everything
+// above pass, everything below is schema-too-old — a validation-class refusal
+// (exit 2), because the board is what has to change.
+func TestCheckUpgradableIsTheFloor(t *testing.T) {
+	for _, v := range []int{UpgradeFloor, UpgradeFloor + 1, SchemaVersion} {
+		if err := CheckUpgradable(v); err != nil {
+			t.Errorf("CheckUpgradable(%d) = %v, want nil", v, err)
+		}
+	}
+	for _, v := range []int{0, 1, UpgradeFloor - 1} {
+		fe := AsError(CheckUpgradable(v))
+		if fe == nil || fe.Kind != KindSchemaTooOld || fe.Code != CodeValidation {
+			t.Errorf("CheckUpgradable(%d) = %+v, want kind %s at exit %d", v, fe, KindSchemaTooOld, CodeValidation)
+		}
+	}
+	if UpgradeFloor >= SchemaVersion {
+		t.Errorf("UpgradeFloor %d must be below SchemaVersion %d, or upgrade has nowhere to start from", UpgradeFloor, SchemaVersion)
 	}
 }

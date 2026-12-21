@@ -30,7 +30,7 @@ var updateFields = flag.Bool("update-fields", false, "rewrite testdata/shard-fie
 // test fails, naming the version you must bump.
 //
 // Worth knowing before you argue "but my field is purely additive": every field
-// ever added to Task — value, effort, repos, reviewed, deps, refs, checklist,
+// ever added to Task — value, effort, repos, deps, refs, checklist,
 // parent — is read by a query, a sort, or a lane decision. The "safe for an old
 // binary to ignore" class has never once had a member. The default answer is BUMP.
 func TestShardFieldsGolden(t *testing.T) {
@@ -87,7 +87,9 @@ func fingerprint() string {
 	b.WriteString("schema_version " + strconv.Itoa(SchemaVersion) + "\n")
 	// Epic joined the list with v7: v6 introduced the shard kind but forgot to
 	// freeze it here, so an Epic shape change had no teeth until then.
-	for _, ty := range []any{Task{}, Meta{}, RepoRecord{}, Epic{}, ChecklistItem{}} {
+	// Claim joined with the field that holds it: a nested type's keys are on
+	// disk too, and no passthrough carries one this binary does not know.
+	for _, ty := range []any{Task{}, Meta{}, Epic{}, ChecklistItem{}, Claim{}} {
 		rt := reflect.TypeOf(ty)
 		b.WriteString("\n" + rt.Name() + "\n")
 		for i := 0; i < rt.NumField(); i++ {

@@ -119,15 +119,15 @@ func TestWorktreeCopy_RefusedWriteLeavesNoResultNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := 100
-	if _, err := seeded.Add("holds the priority", AddOpts{Status: "backlog", Priority: &p}); err != nil {
+	if _, err := seeded.Add("holds the priority", AddOpts{Lane: "backlog", Priority: &p}); err != nil {
 		t.Fatal(err)
 	}
-	mover, err := seeded.Add("mover", AddOpts{Status: "ready", Priority: &p})
+	mover, err := seeded.Add("mover", AddOpts{Lane: "ready", Priority: &p})
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := p + seeded.Cfg.PriorityStep
-	if _, err := seeded.Add("holds the next one in ready", AddOpts{Status: "ready", Priority: &q}); err != nil {
+	if _, err := seeded.Add("holds the next one in ready", AddOpts{Lane: "ready", Priority: &q}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(EnvDir, "")
@@ -138,7 +138,7 @@ func TestWorktreeCopy_RefusedWriteLeavesNoResultNote(t *testing.T) {
 	}
 	_, err = a.Move(mover.ID, "backlog")
 	wantCopyRefusal(t, "move onto a held priority", err, board)
-	_, err = a.Reorder(mover.ID, q)
+	_, err = edit(a, mover.ID, SetOpts{Priority: ptr(q)})
 	wantCopyRefusal(t, "reorder onto a held priority", err, board)
 	if notes := a.TakeNotes(); len(notes) != 0 {
 		t.Errorf("a refused write must leave stderr to its error, got notes %q", notes)
@@ -162,7 +162,7 @@ func TestWorktreeCopy_PreviewRaisesTheRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := "SetStatus-task: https://example.invalid/blob/main/.furrow/bodies/" + id + ".md done\n"
+	body := "SetLane-task: https://example.invalid/blob/main/.furrow/bodies/" + id + ".md done\n"
 	rep, err := a.PreviewDirectives(body, "", OnMerge, "")
 	if err != nil {
 		t.Fatal(err)
@@ -296,5 +296,44 @@ func TestWorktreeCopy_GitFileWithoutCommondirIsNotACopy(t *testing.T) {
 	testutil.UserConfig(t, testutil.BoardEntry(board, "", scope))
 	if b, ok := worktreeCopyOf(store); ok {
 		t.Errorf("worktreeCopyOf = %q, want none", b)
+	}
+}
+
+// `upgrade --yes` in a copy raised the version through a store that refuses
+// every write, so the run "stopped part-way" and the error told the user to
+// restore from git a board nothing had touched; the preview listed the stores
+// as if --yes would work. Both are the plain refusal now, before anything is
+// tried. A copy with nothing to convert is a no-op, as on any current board.
+func TestWorktreeCopy_UpgradeIsRefusedBeforeItStarts(t *testing.T) {
+	_, board, wt, _ := copyLayout(t)
+	testutil.UserConfig(t, testutil.BoardEntry(board, "", filepath.Dir(filepath.Dir(board))))
+
+	a, err := Open(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, apply := range []bool{false, true} {
+		rep, err := a.Upgrade(apply)
+		if err != nil || rep.Pending || rep.Applied || len(rep.Stores) != 0 {
+			t.Errorf("Upgrade(%v) in a current copy = %+v (%v), want a clean no-op", apply, rep, err)
+		}
+	}
+
+	meta := filepath.Join(a.Dir, "meta.json")
+	if err := os.WriteFile(meta, floorMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, apply := range []bool{false, true} {
+		rep, err := a.Upgrade(apply)
+		if rep != nil {
+			t.Errorf("Upgrade(%v) in a copy returned a report: %+v", apply, rep)
+		}
+		wantCopyRefusal(t, "upgrade", err, board)
+		if msg := err.Error(); !strings.HasPrefix(msg, "upgrade refused: ") || strings.Contains(msg, "part-way") || strings.Contains(msg, "restore") {
+			t.Errorf("Upgrade(%v): want the plain refusal, got %q", apply, msg)
+		}
+	}
+	if got, err := os.ReadFile(meta); err != nil || string(got) != string(floorMeta) {
+		t.Errorf("meta.json = %q (%v), want it as it was", got, err)
 	}
 }

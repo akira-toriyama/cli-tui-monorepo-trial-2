@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/akira-toriyama/furrow/v10/internal/claudecode"
 	"github.com/akira-toriyama/furrow/v10/internal/config"
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 	"github.com/akira-toriyama/furrow/v10/internal/gitrepo"
@@ -35,24 +34,23 @@ const SevInfo = "info"
 // here; TestDoctorCodeRegistryCoversEmitted greps this file and fails if an
 // emitted code is missing.
 var doctorCodes = map[string]bool{
-	"board-ahead":                 true,
-	"board-behind":                true,
-	"board-mid-operation":         true,
-	"board-missing":               true,
-	"board-duplicate-path":        true,
-	"board-unreadable":            true,
-	"dir-unresolved":              true,
-	"env-override":                true,
-	"env-override-broken":         true,
-	"global-config-clamp":         true,
-	"global-config-unreadable":    true,
-	"no-boards":                   true,
-	"no-body-union-merge":         true,
-	"schema-outdated":             true,
-	"schema-too-new":              true,
-	"scope-missing":               true,
-	"scope-shadowed":              true,
-	"session-registry-unreadable": true,
+	"board-ahead":              true,
+	"board-behind":             true,
+	"board-mid-operation":      true,
+	"board-missing":            true,
+	"board-duplicate-path":     true,
+	"board-unreadable":         true,
+	"dir-unresolved":           true,
+	"env-override":             true,
+	"env-override-broken":      true,
+	"global-config-clamp":      true,
+	"global-config-unreadable": true,
+	"no-boards":                true,
+	"no-body-union-merge":      true,
+	"schema-outdated":          true,
+	"schema-too-new":           true,
+	"scope-missing":            true,
+	"scope-shadowed":           true,
 }
 
 // doctorCodeList returns the known doctor finding codes, sorted — the machine
@@ -158,13 +156,8 @@ func Doctor(ctx context.Context, cwd string, assertDirs []string) (*DoctorReport
 	// to is the one the operator is asking about, and it is probed FIRST —
 	// whether or not a [[board]] entry names it (doctorResolvedBoards).
 	r.Problems = append(r.Problems, doctorResolutions(r, cwd, assertDirs)...)
-	// The user config is read ONCE: its boards feed the board probes, its
-	// [session] section decides whether the registry probe runs at all.
 	global, warn, gerr := config.LoadGlobal(path)
 	r.Problems = append(r.Problems, doctorBoards(ctx, r, path, global, warn, gerr)...)
-	if gerr == nil && global.Session.Guard != config.SessionGuardOff {
-		r.Problems = append(r.Problems, doctorSessionRegistry()...)
-	}
 
 	sortDoctorProblems(r.Problems)
 	r.Problems = slices.Compact(r.Problems)
@@ -176,35 +169,6 @@ func Doctor(ctx context.Context, cwd string, assertDirs []string) (*DoctorReport
 		}
 	}
 	return r, nil
-}
-
-// doctorSessionRegistry probes the Claude Code session registry the write
-// guard reads (session_guard.go). The registry is another tool's private
-// format, so the one failure worth a finding is the format drifting under
-// furrow: an entry that no longer parses, or a registry that yields nothing
-// readable — in which case the guard silently protects nothing but a stderr
-// note. A machine without the registry raises nothing, and Doctor skips the
-// probe when the user config switches the guard off (nothing reads it then).
-func doctorSessionRegistry() []core.Problem {
-	dir, err := claudecode.DefaultDir()
-	if err != nil {
-		return nil
-	}
-	reg := claudecode.Registry{Dir: dir}
-	if !reg.Exists() {
-		return nil
-	}
-	_, unreadable, err := reg.Scan()
-	var ps []core.Problem
-	if err != nil {
-		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "session-registry-unreadable", ID: "session-registry",
-			Msg: fmt.Sprintf("%v — the session write guard stands down on every write until the registry reads again (update furrow if Claude Code changed the format)", err)})
-	}
-	for _, p := range unreadable {
-		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "session-registry-unreadable", ID: p,
-			Msg: "session registry entry cannot be parsed (or lacks pid/cwd/startedAt); that session is invisible to the write guard — a stale or half-written entry, or a format change (update furrow)"})
-	}
-	return ps
 }
 
 // envOverrideProblems reports the two env overrides. A set override is INFO —
@@ -309,15 +273,45 @@ func doctorBoards(ctx context.Context, r *DoctorReport, cfgPath string, global *
 	// FURROW_DIR board (now probed above) does NOT — it is a per-invocation
 	// redirect, and the config is still empty — and while FURROW_DIR is set
 	// FURROW_BOARD substitutes for nothing (it has no effect at all).
+	//
+	// It is a warn only where it can be the cause of something: a cwd that its
+	// own .furrow or a pointer resolves needs no [[board]], so there the same
+	// fact is INFO (t-nkeh). The README's Quickstart board used to be reported
+	// unhealthy, exit 1, with a fix that — followed inside that repo — turned
+	// its board into the central board of every sibling checkout.
 	if len(configured) == 0 && (r.EnvBoard == "" || r.EnvDir != "") {
 		detail := ""
 		if _, err := os.Stat(cfgPath); err != nil {
 			detail = " (the config file does not exist)"
 		}
-		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "no-boards", ID: "config",
-			Msg: fmt.Sprintf("no usable [[board]] is configured%s — checkouts without a local .furrow/pointer resolve to no board (bare exit 2); run `furrow config init`, then add a [[board]] with path (the central .furrow), repo = \"auto\", and scopes covering your checkouts", detail)})
+		p := core.Problem{Severity: core.SevWarn, Code: "no-boards", ID: "config",
+			Msg: fmt.Sprintf("no usable [[board]] is configured%s — checkouts without a local .furrow/pointer resolve to no board (bare exit 2); run `furrow config init`, then add a [[board]] with path (the central .furrow), repo = \"auto\", and scopes covering your checkouts", detail)}
+		if res, ok := cwdResolvedNearby(r); ok {
+			p.Severity = SevInfo
+			p.Msg = fmt.Sprintf("no [[board]] is configured%s, and this directory needs none: it resolves to %s (%s). Only a checkout with no .furrow or pointer of its own needs one — a central board, declared as a [[board]] entry in %s", detail, res.Store, res.Source, cfgPath)
+		}
+		ps = append(ps, p)
 	}
 	return ps
+}
+
+// cwdResolvedNearby returns the cwd's resolution when the walk answered it — a
+// local .furrow or a pointer, the two arms that need no user config. An env
+// override is not one: it answers for one invocation, not for the directory.
+// And not while a dir the caller asserted resolves to nothing: there the
+// missing [[board]] is the cause of the error beside it.
+func cwdResolvedNearby(r *DoctorReport) (DoctorResolution, bool) {
+	var cwd DoctorResolution
+	ok := false
+	for _, res := range r.Resolutions {
+		switch {
+		case res.Asserted && !res.Resolved:
+			return DoctorResolution{}, false
+		case !res.Asserted && res.Resolved && (res.Source == SourceLocal || res.Source == SourcePointer):
+			cwd, ok = res, true
+		}
+	}
+	return cwd, ok
 }
 
 // doctorOrderBoards fills r.Boards: the stores the invocation RESOLVES to
@@ -412,6 +406,8 @@ func doctorBoardProblems(ctx context.Context, db *DoctorBoard, cfgPath string) [
 		msg := fmt.Sprintf("board %q is not on disk — clone the board repo so its store lands here (a path ending in %s is the store inside the repo, so the clone goes one level up), or fix the [[board]] path in %s", db.Store, DirName, cfgPath)
 		if e := notStoreFinding(fmt.Sprintf("board %q", db.Store), db.Store); e != nil {
 			msg = fmt.Sprintf("%s — fix the [[board]] path in %s", e.Msg, cfgPath)
+		} else if remedy, _ := boardNeverCreated(db.Store); remedy != "" {
+			msg = fmt.Sprintf("board %q is not on disk — %s, or fix the [[board]] path in %s", db.Store, remedy, cfgPath)
 		}
 		return append(ps, core.Problem{Severity: core.SevError, Code: "board-missing", ID: db.Store, Msg: msg})
 	}
@@ -425,7 +421,7 @@ func doctorBoardProblems(ctx context.Context, db *DoctorBoard, cfgPath string) [
 			Msg: fmt.Sprintf("board %q exists but cannot be read (config.toml or meta.json unparseable) — restore it from the board repo's git history", db.Store)})
 	case SchemaOutdated:
 		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "schema-outdated", ID: db.Store,
-			Msg: fmt.Sprintf("board is schema v%d; this furrow writes v%d — writes are refused until `furrow upgrade` runs (a flag day: bump every pinned caller FIRST)", boardV, binaryV)})
+			Msg: fmt.Sprintf("board is schema v%d; this furrow reads and writes only v%d — every other command refuses it until `furrow upgrade` runs (a flag day: bump every pinned caller FIRST)", boardV, binaryV)})
 	case SchemaTooNew:
 		ps = append(ps, core.Problem{Severity: core.SevError, Code: "schema-too-new", ID: db.Store,
 			Msg: fmt.Sprintf("board is schema v%d; this furrow writes v%d — update furrow (or bump the pinned release)", boardV, binaryV)})
@@ -491,7 +487,7 @@ func doctorGitProblems(ctx context.Context, db *DoctorBoard) []core.Problem {
 
 // unionAttrProblems warns when a GIT-BACKED board lacks the union merge rule
 // for bodies (a board initialized before the scaffold existed): without it,
-// two EOF-adjacent body appends — the task-status marker × a local note, the
+// two EOF-adjacent body appends — the task-lane marker × a local note, the
 // commonest write collision on a shared board — textually conflict on every
 // pull --rebase, and sync hands a human a conflict that has no meaning. Only
 // the hot bodies/ rule is checked (the archive line matters less: archived
@@ -512,7 +508,7 @@ func unionAttrProblems(store string) []core.Problem {
 		}
 	}
 	return []core.Problem{{Severity: core.SevWarn, Code: "no-body-union-merge", ID: store,
-		Msg: "the board lacks `bodies/*.md merge=union` in .furrow/.gitattributes — concurrent body appends (a task-status marker × a local note) will conflict on every sync; add the line and commit it (`furrow init` scaffolds it on new boards)"}}
+		Msg: "the board lacks `bodies/*.md merge=union` in .furrow/.gitattributes — concurrent body appends (a task-lane marker × a local note) will conflict on every sync; add the line and commit it (`furrow init` scaffolds it on new boards)"}}
 }
 
 // scanShadows reports where discovery would NOT reach this board from inside

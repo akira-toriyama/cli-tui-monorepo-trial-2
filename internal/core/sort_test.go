@@ -80,6 +80,27 @@ func TestSortTasksByEffortAndCreated(t *testing.T) {
 	}
 }
 
+// closed orders by the close stamp, newest first, and a task without one — an
+// open task, or one parked outside the done lane — is unranked: last in both
+// directions, as an unset value is.
+func TestSortTasksByClosedUnclosedLast(t *testing.T) {
+	tasks := []Task{
+		{ID: "t-a", Closed: ptr(day(3)), Updated: day(9)}, // noted after its close
+		{ID: "t-b"}, // open
+		{ID: "t-c", Closed: ptr(day(6)), Updated: day(6)},
+		{ID: "t-d"}, // open
+		{ID: "t-e", Closed: ptr(day(6)), Updated: day(6)},
+	}
+	SortTasks(tasks, "closed", false)
+	if got, want := idsOf(tasks), []string{"t-c", "t-e", "t-a", "t-b", "t-d"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("closed desc = %v, want %v (newest close first, tie by id, unclosed last)", got, want)
+	}
+	SortTasks(tasks, "closed", true)
+	if got, want := idsOf(tasks), []string{"t-a", "t-c", "t-e", "t-b", "t-d"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("closed asc = %v, want %v (unclosed still last)", got, want)
+	}
+}
+
 func TestIsSortField(t *testing.T) {
 	for _, f := range SortFields {
 		if !IsSortField(f) {
@@ -100,11 +121,11 @@ func TestIsSortField(t *testing.T) {
 func TestTaskOrderIsTotalAndReproducesCanonicalize(t *testing.T) {
 	lanes := []string{"inbox", "ready", "done"}
 	tasks := []Task{
-		{ID: "t-c", Status: "ready", Priority: 20},
-		{ID: "t-a", Status: "ready", Priority: 20}, // ties t-c on lane AND priority
-		{ID: "t-b", Status: "inbox", Priority: 90},
-		{ID: "t-d", Status: "retired", Priority: 10}, // unknown lane sorts last
-		{ID: "t-e", Status: "ready", Priority: 10},
+		{ID: "t-c", Lane: "ready", Priority: 20},
+		{ID: "t-a", Lane: "ready", Priority: 20}, // ties t-c on lane AND priority
+		{ID: "t-b", Lane: "inbox", Priority: 90},
+		{ID: "t-d", Lane: "retired", Priority: 10}, // unknown lane sorts last
+		{ID: "t-e", Lane: "ready", Priority: 10},
 	}
 	order := TaskOrder(lanes)
 	for i := range tasks {

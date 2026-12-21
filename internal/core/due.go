@@ -77,18 +77,20 @@ func formatDue(t *Task, loc *time.Location) string {
 	return t.Due.In(loc).Format(TimeLayout)
 }
 
-// DueProblems reports the tasks whose promised day has arrived (`due-today`,
-// warn) or passed (`due-overdue`, ERROR). It is deliberately board-wide — no
+// DueProblems reports the tasks whose promised day has arrived (`due-today`)
+// or passed (`due-overdue`), both warns. It is deliberately board-wide — no
 // epic scope, no `next` lane filter — because the work that carries a date is
 // usually parked outside the focus: the case this exists for was a task in
-// `waiting`, in a box nobody had activated, whose only remaining step was to look
+// `waiting`, in an epic nobody had activated, whose only remaining step was to look
 // at something the next morning.
 //
-// Overdue is an error, not a warning, on the operator's own reasoning: dates are
-// rare here, so a warning would sit in the noise and the check would rot. The
-// escape hatch is not silence but the date itself — push it (`furrow set <id>
-// --due +1d`) or clear it (`--clear-due`), both of which say something true
-// about the promise. A repeating task cannot drop its date and keep its rule
+// Overdue ships as a warn: it is the one finding that turns up with no write —
+// a promised instant passes — so as an error (its level until v11) it made
+// "exit 2" stop meaning "someone broke the board", and every gate excluded it
+// by hand. A board that wants the red back says so in one line
+// ([lint.severity] due-overdue = "error"). The way out of the finding is the
+// date itself — push it (`furrow set <id> --due +1d`) or clear it
+// (`--clear-due`), both of which say something true about the promise. A repeating task cannot drop its date and keep its rule
 // (`--clear-due` alone is exit 2: e-j658 decision F), so its remedy names the
 // clear that works, ending the series in the same write.
 //
@@ -107,7 +109,7 @@ func DueProblems(idx *Index, now time.Time, loc *time.Location, skipLanes, termi
 	var out []Problem
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if t.Due == nil || skipLanes[t.Status] {
+		if t.Due == nil || skipLanes[t.Lane] {
 			continue
 		}
 		switch DueStateOf(t, now, loc) {
@@ -119,12 +121,12 @@ func DueProblems(idx *Index, now time.Time, loc *time.Location, skipLanes, termi
 			msg := fmt.Sprintf(
 				"due %s has passed — do it, close it (`furrow done %s`), or push the date (`furrow set %s --due +1d`) / %s",
 				formatDue(t, loc), t.ID, t.ID, drop)
-			if terminal[t.Status] {
+			if terminal[t.Lane] {
 				msg = fmt.Sprintf(
 					"due %s has passed while the task is parked in %q, where the date is a reminder rather than work to do — chase or escalate, close it (`furrow done %s`), or push the date (`furrow set %s --due +1d`) / %s",
-					formatDue(t, loc), t.Status, t.ID, t.ID, drop)
+					formatDue(t, loc), t.Lane, t.ID, t.ID, drop)
 			}
-			out = append(out, Problem{SevError, "due-overdue", t.ID, msg})
+			out = append(out, Problem{SevWarn, "due-overdue", t.ID, msg})
 		case DueToday:
 			out = append(out, Problem{SevWarn, "due-today", t.ID, fmt.Sprintf(
 				"due today, %s", formatDue(t, loc))})
@@ -150,13 +152,13 @@ func DueInversionProblems(idx *Index, loc *time.Location, skipLanes map[string]b
 	var out []Problem
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if t.Due == nil || skipLanes[t.Status] {
+		if t.Due == nil || skipLanes[t.Lane] {
 			continue
 		}
 		var later, laterIDs []string
 		for _, dep := range t.Deps {
 			d, ok := byID[dep]
-			if !ok || d.Due == nil || skipLanes[d.Status] || !d.Due.After(*t.Due) {
+			if !ok || d.Due == nil || skipLanes[d.Lane] || !d.Due.After(*t.Due) {
 				continue
 			}
 			later = append(later, fmt.Sprintf("%s (due %s)", d.ID, formatDue(d, loc)))
@@ -168,8 +170,8 @@ func DueInversionProblems(idx *Index, loc *time.Location, skipLanes map[string]b
 		// The remedy names the dep (the ids are known); `<dep>` was a literal
 		// the reader had to fill from the sentence before it.
 		out = append(out, Problem{SevWarn, "due-inversion", t.ID, fmt.Sprintf(
-			"due %s, but it waits on %s, promised later — a task cannot close before the dep it waits on: re-date one side (`furrow set %s --due <date>`) or drop the edge (`furrow dep %s %s --rm`)",
-			formatDue(t, loc), strings.Join(later, ", "), t.ID, t.ID, strings.Join(laterIDs, " "))})
+			"due %s, but it waits on %s, promised later — a task cannot close before the dep it waits on: re-date one side (`furrow set %s --due <date>`) or drop the edge (`furrow set %s --rm-dep %s`)",
+			formatDue(t, loc), strings.Join(later, ", "), t.ID, t.ID, strings.Join(laterIDs, ","))})
 	}
 	sortProblems(out)
 	return out

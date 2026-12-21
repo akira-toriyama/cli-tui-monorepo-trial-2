@@ -15,8 +15,8 @@ import (
 	"github.com/akira-toriyama/furrow/v10/internal/gittest"
 )
 
-// The t-v1fg repro, end to end against real git: the task-status bot closes a
-// task (status / closed / updated) and, a second later, a session ticks the
+// The t-v1fg repro, end to end against real git: the task-lane bot closes a
+// task (lane / closed / updated) and, a second later, a session ticks the
 // same task's checklist (checklist / updated). Every write advances `updated`,
 // so the two shards conflict textually on that one line and the session's
 // sync used to abort — stalling every later push from that checkout. Sync
@@ -149,8 +149,8 @@ func TestSyncMergesShardsWrittenInDifferentFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tk.Status != "done" || tk.Closed == nil || !tk.Closed.Equal(t1) {
-		t.Errorf("the bot's close was lost: status=%q closed=%v", tk.Status, tk.Closed)
+	if tk.Lane != "done" || tk.Closed == nil || !tk.Closed.Equal(t1) {
+		t.Errorf("the bot's close was lost: lane=%q closed=%v", tk.Lane, tk.Closed)
 	}
 	if len(tk.Checklist) != 1 || !tk.Checklist[0].Done {
 		t.Errorf("the session's tick was lost: %+v", tk.Checklist)
@@ -201,7 +201,7 @@ func TestSyncMergesAcrossSeveralLocalCommits(t *testing.T) {
 	gittest.RunGit(t, git, cloneB, "add", "-A")
 	gittest.RunGit(t, git, cloneB, "commit", "-q", "-m", "tick")
 	three := 3
-	if _, err := boardAt(t, cloneB, t2.Add(time.Second)).SetValue(id, &three); err != nil {
+	if _, err := edit(boardAt(t, cloneB, t2.Add(time.Second)), id, SetOpts{Value: &three}); err != nil {
 		t.Fatal(err)
 	}
 	gittest.RunGit(t, git, cloneB, "add", "-A")
@@ -218,7 +218,7 @@ func TestSyncMergesAcrossSeveralLocalCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tk.Status != "done" || !tk.Checklist[0].Done || tk.Value == nil || *tk.Value != 3 {
+	if tk.Lane != "done" || !tk.Checklist[0].Done || tk.Value == nil || *tk.Value != 3 {
 		t.Errorf("a side was lost across the stops: %+v", tk)
 	}
 	if !tk.Updated.Equal(t2.Add(time.Second)) {
@@ -236,13 +236,13 @@ func TestSyncSkipsLocalCommitTheUpstreamAlreadyCarries(t *testing.T) {
 	t.Parallel()
 	git, cloneA, cloneB, id, t1, t2 := mergeClones(t)
 	three := 3
-	if _, err := boardAt(t, cloneA, t2).SetValue(id, &three); err != nil {
+	if _, err := edit(boardAt(t, cloneA, t2), id, SetOpts{Value: &three}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := boardAt(t, cloneB, t1).SetValue(id, &three); err != nil {
+	if _, err := edit(boardAt(t, cloneB, t1), id, SetOpts{Value: &three}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -295,8 +295,8 @@ func TestSyncMergesDoubleClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tk.Status != "done" || tk.Closed == nil || !tk.Closed.Equal(t1) {
-		t.Errorf("status=%q closed=%v; want done, closed at the FIRST close %v", tk.Status, tk.Closed, t1)
+	if tk.Lane != "done" || tk.Closed == nil || !tk.Closed.Equal(t1) {
+		t.Errorf("lane=%q closed=%v; want done, closed at the FIRST close %v", tk.Lane, tk.Closed, t1)
 	}
 }
 
@@ -334,7 +334,7 @@ func TestSyncConflictNamesTheDisagreeingFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	two := 2
-	if _, err := b.SetValue(other.ID, &two); err != nil {
+	if _, err := edit(b, other.ID, SetOpts{Value: &two}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -370,7 +370,7 @@ func TestSyncConflictNamesTheDisagreeingFields(t *testing.T) {
 	if tk, _, err := bb.Get(id); err != nil || tk.Title != "B wins" {
 		t.Errorf("local title must survive the abort: %v %v", tk, err)
 	}
-	if tk, _, err := bb.Get(other.ID); err != nil || tk.Status == "done" {
+	if tk, _, err := bb.Get(other.ID); err != nil || tk.Lane == "done" {
 		t.Errorf("the mergeable shard must not be half-applied by an aborted sync: %+v %v", tk, err)
 	}
 
@@ -400,7 +400,7 @@ func TestSyncConflictNamesTheDisagreeingFields(t *testing.T) {
 		if tk, _, err := board.Get(id); err != nil || tk.Title != "A wins" {
 			t.Errorf("%s: title = %v %v; want the value both sides agreed on", name, tk, err)
 		}
-		if tk, _, err := board.Get(other.ID); err != nil || tk.Status != "done" || tk.Value == nil || *tk.Value != 2 {
+		if tk, _, err := board.Get(other.ID); err != nil || tk.Lane != "done" || tk.Value == nil || *tk.Value != 2 {
 			t.Errorf("%s: the mergeable shard must carry A's close AND B's value: %+v %v", name, tk, err)
 		}
 	}
@@ -415,7 +415,7 @@ func TestShardKindOf(t *testing.T) {
 		{".furrow/tasks/t-k3m9p.json", core.ShardTask, true},
 		{".furrow/archive/tasks/t-k3m9p.json", core.ShardTask, true},
 		{".furrow/epics/e-k3m9.json", core.ShardEpic, true},
-		{".furrow/repos/akira-toriyama__furrow.json", core.ShardRepo, true},
+		{".furrow/repos/akira-toriyama__furrow.json", 0, false}, // a kind v13 dropped
 		{".furrow/meta.json", 0, false},
 		{".furrow/archive/meta.json", 0, false},
 		{".furrow/bodies/t-k3m9p.md", 0, false},
@@ -481,7 +481,7 @@ func TestSyncFirstStopWithoutConflictReportsTheGitFailure(t *testing.T) {
 	t.Parallel()
 	git, cloneA, cloneB, id, t1, t2 := mergeClones(t)
 	three := 3
-	if _, err := boardAt(t, cloneA, t1).SetValue(id, &three); err != nil {
+	if _, err := edit(boardAt(t, cloneA, t1), id, SetOpts{Value: &three}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{}); err != nil {
@@ -576,7 +576,7 @@ func TestResolveShardConflictsNamesACancelledContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	merged, unresolved, merr := openBoard(t, cloneB).resolveShardConflicts(ctx, r, ".furrow", nil)
+	merged, unresolved, _, merr := openBoard(t, cloneB).resolveShardConflicts(ctx, r, ".furrow", nil)
 	if merr == nil || len(merged) != 0 || len(unresolved) != 0 {
 		t.Errorf("resolver under a cancelled ctx = (%v, %v, %v); want the cancellation and nothing merged", merged, unresolved, merr)
 	}
@@ -585,69 +585,6 @@ func TestResolveShardConflictsNamesACancelledContext(t *testing.T) {
 	}
 	if err := r.AbortRebase(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Two clones each make the FIRST review of the same repo — one human, one
-// agent — so both create the record, each with the other stamp at null. The
-// merge must carry both: refusing it left both clones unable to sync, since
-// `review` can only press "now" and neither could take the other's value.
-func TestSyncMergesBothSidesFirstReviewOfARepo(t *testing.T) {
-	t.Parallel()
-	_, cloneA, cloneB := setupClones(t)
-	t1 := time.Date(2026, 10, 5, 4, 47, 41, 0, time.UTC)
-	if _, err := boardAt(t, cloneA, t1).ReviewRepo("me/z", false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := boardAt(t, cloneB, t1.Add(time.Second)).ReviewRepo("me/z", true); err != nil {
-		t.Fatal(err)
-	}
-	p, err := openBoard(t, cloneB).Sync(context.Background(), SyncOpts{})
-	if err != nil {
-		t.Fatalf("two first reviews of one repo must merge: %v", err)
-	}
-	if !p.Pushed || len(p.MergedShards) != 1 || p.MergedShards[0] != ".furrow/repos/me__z.json" {
-		t.Errorf("progress = %+v; want the repo record pushed as a merged shard", p)
-	}
-	rec, ok, err := openBoard(t, cloneB).Store.LoadRepo("me/z")
-	if err != nil || !ok {
-		t.Fatalf("record after merge: ok=%v err=%v", ok, err)
-	}
-	if rec.LastReviewed == nil || !rec.LastReviewed.Equal(t1) || rec.LastAgentReviewed == nil || !rec.LastAgentReviewed.Equal(t1.Add(time.Second)) {
-		t.Errorf("merged record = %+v; want both stamps", rec)
-	}
-}
-
-// Both clones review the same task: a review changes no content, so two of
-// them are one review — the later — and never a conflict.
-func TestSyncMergesConcurrentReviewsOfATask(t *testing.T) {
-	t.Parallel()
-	_, cloneA, cloneB, id, t1, t2 := mergeClones(t)
-	if _, err := boardAt(t, cloneA, t1).ReviewTask(id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := boardAt(t, cloneB, t2).ReviewTask(id); err != nil {
-		t.Fatal(err)
-	}
-	p, err := openBoard(t, cloneB).Sync(context.Background(), SyncOpts{})
-	if err != nil {
-		t.Fatalf("two reviews of one task must merge: %v", err)
-	}
-	if !p.Pushed || len(p.MergedShards) != 1 {
-		t.Errorf("progress = %+v; want the task pushed as a merged shard", p)
-	}
-	got, _, err := openBoard(t, cloneB).Get(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Reviewed == nil || !got.Reviewed.Equal(t2) {
-		t.Errorf("reviewed = %v; want the later review %s", got.Reviewed, t2)
 	}
 }
 
@@ -690,4 +627,114 @@ func TestSyncMakingATaskRepeatVersusClosingItIsAConflict(t *testing.T) {
 	if got.Closed == nil || got.Repeat != "" {
 		t.Errorf("after the refused sync B's task = closed %v repeat %q; want its own close kept", got.Closed, got.Repeat)
 	}
+}
+
+// A clone still on the older layout, holding a commit that disputes a field
+// with the upgraded upstream, got the field-wise advice — "set it with a
+// furrow command on this checkout" — where this binary refuses every write.
+// With the upgrade upstream and not here, the conflict names what works:
+// `furrow upgrade --yes`, then `furrow sync`; kind and details are the
+// conflict's own, and the sync after the upgrade is an ordinary field
+// conflict with the ordinary advice. A conflict on a board whose upstream is
+// on the older layout too keeps the old words: `furrow upgrade` there would
+// be the flag day itself.
+func TestSyncConflictBehindAnArrivedUpgradeNamesTheUpgrade(t *testing.T) {
+	t.Parallel()
+	setLane := func(t *testing.T, dir, id, lane string) {
+		t.Helper()
+		p := filepath.Join(dir, DirName, "tasks", id+".json")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const key = `"lane": "`
+		i := bytes.Index(data, []byte(key))
+		if i < 0 {
+			t.Fatalf("no lane in %s", data)
+		}
+		j := i + len(key) + bytes.IndexByte(data[i+len(key):], '"')
+		out := append(append(append([]byte{}, data[:i]...), []byte(key+lane)...), data[j:]...)
+		if err := os.WriteFile(p, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// floorClones is two clones of one board on the floor layout, as they
+	// stood before the flag day.
+	floorClones := func(t *testing.T) (git, cloneA, cloneB, id string) {
+		t.Helper()
+		git, cloneA, cloneB, id, _, _ = mergeClones(t)
+		if err := os.WriteFile(filepath.Join(cloneA, DirName, "meta.json"), floorMeta, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gittest.RunGit(t, git, cloneA, "commit", "-q", "-am", "the board before the flag day")
+		gittest.RunGit(t, git, cloneA, "push", "-q")
+		gittest.RunGit(t, git, cloneB, "pull", "-q")
+		return git, cloneA, cloneB, id
+	}
+	conflict := func(t *testing.T, dir, id string) *core.Error {
+		t.Helper()
+		_, err := openBoard(t, dir).Sync(context.Background(), SyncOpts{})
+		fe := core.AsError(err)
+		if fe == nil || fe.Kind != core.KindSyncConflict || fe.Code != core.CodeInternal {
+			t.Fatalf("sync = %v, want sync-conflict at exit 3", err)
+		}
+		d, _ := fe.Details.(map[string]any)
+		if paths, _ := d["paths"].([]string); len(paths) != 1 || paths[0] != ".furrow/tasks/"+id+".json" {
+			t.Errorf("details.paths = %v, want the disputed shard", d["paths"])
+		}
+		return fe
+	}
+
+	t.Run("the upgrade is upstream", func(t *testing.T) {
+		_, cloneA, cloneB, id := floorClones(t)
+		a := openBoard(t, cloneA)
+		if _, err := a.Upgrade(true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Move(id, "ready"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Sync(context.Background(), SyncOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		setLane(t, cloneB, id, "backlog") // an older furrow's write: this one refuses the board
+
+		fe := conflict(t, cloneB, id)
+		for _, want := range []string{"`furrow upgrade --yes`", "then `furrow sync` again", "tasks/" + id + ".json: lane"} {
+			if !strings.Contains(fe.Msg, want) {
+				t.Errorf("the conflict must say %q, got %q", want, fe.Msg)
+			}
+		}
+		if strings.Contains(fe.Msg, "set it with a furrow command") {
+			t.Errorf("no furrow command writes this checkout yet, and the message sends the reader to one: %q", fe.Msg)
+		}
+
+		b := openBoard(t, cloneB)
+		if _, err := b.Upgrade(true); err != nil {
+			t.Fatal(err)
+		}
+		fe = conflict(t, cloneB, id)
+		if !strings.Contains(fe.Msg, "set it with a furrow command") || strings.Contains(fe.Msg, "furrow upgrade") {
+			t.Errorf("after the upgrade the conflict is an ordinary one, got %q", fe.Msg)
+		}
+		if _, err := b.Move(id, "ready"); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := openBoard(t, cloneB).Sync(context.Background(), SyncOpts{}); err != nil || !p.Pushed {
+			t.Errorf("with upstream's lane taken the sync must land: %+v (%v)", p, err)
+		}
+	})
+
+	t.Run("upstream is on the older layout too", func(t *testing.T) {
+		git, cloneA, cloneB, id := floorClones(t)
+		setLane(t, cloneA, id, "ready")
+		gittest.RunGit(t, git, cloneA, "commit", "-q", "-am", "an older furrow's move")
+		gittest.RunGit(t, git, cloneA, "push", "-q")
+		setLane(t, cloneB, id, "backlog")
+
+		fe := conflict(t, cloneB, id)
+		if strings.Contains(fe.Msg, "furrow upgrade") {
+			t.Errorf("no upgrade has been published, and the conflict tells this clone to run one: %q", fe.Msg)
+		}
+	})
 }

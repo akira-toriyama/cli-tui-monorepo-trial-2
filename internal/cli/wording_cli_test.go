@@ -18,17 +18,13 @@ func TestCLIHelpNamesRealFlags(t *testing.T) {
 	if strings.Contains(out, "Rerepo") {
 		t.Errorf("set --help leaks an internal method name:\n%s", out)
 	}
-	out, _ = run(t, "value", "--help")
-	if !strings.Contains(out, "value <id> [<1-5>]") {
-		t.Errorf("value's Use must say the score is optional (--clear):\n%s", out)
-	}
 }
 
 // --yes with neither ids nor a selection is the guard's refusal (it names what
 // --yes confirms), not cobra's "requires at least 1 arg(s)".
 func TestCLIYesWithoutSelectionIsTheGuardsRefusal(t *testing.T) {
 	initStore(t)
-	for _, args := range [][]string{{"done", "--yes"}, {"move", "ready", "--yes"}, {"set", "--yes", "-s", "ready"}} {
+	for _, args := range [][]string{{"done", "--yes"}, {"move", "ready", "--yes"}, {"set", "--yes", "--lane", "ready"}} {
 		fe, _ := runErr(t, args...)
 		if fe == nil || fe.Code != 2 {
 			t.Fatalf("%v: want exit 2, got %+v", args, fe)
@@ -67,7 +63,7 @@ func TestCLISchemaModes(t *testing.T) {
 
 func TestCLIEpicShowNoBody(t *testing.T) {
 	initStore(t)
-	out, code := run(t, "--json", "epic", "add", "box", "--repo", "o/r")
+	out, code := run(t, "--json", "epic", "add", "epic", "--repo", "o/r")
 	if code != 0 {
 		t.Fatalf("epic add: %s", out)
 	}
@@ -83,10 +79,10 @@ func TestCLIEpicShowNoBody(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatal(err)
 	}
-	if _, has := v["body_text"]; has {
-		t.Errorf("--no-body must omit body_text: %s", out)
+	if _, has := v["body"]; has {
+		t.Errorf("--no-body must omit body: %s", out)
 	}
 	if v["id"] != e.ID {
-		t.Errorf("the box's metadata must remain: %s", out)
+		t.Errorf("the epic's metadata must remain: %s", out)
 	}
 }

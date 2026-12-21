@@ -27,10 +27,14 @@ import (
 // it), so an occurrence on it is neither created nor counted in Skipped —
 // without the field a late close consumed it in silence (t-z2qt). The human
 // receipt ends `— settled through <day>` on the same condition.
+//
+// Created and Skipped are `occurrence` and `lapsed` in JSON: `created` is a
+// record's timestamp and `skipped` the epics a successor walk passed, and a
+// key is one thing wherever it appears.
 type RepeatReport struct {
-	Created   *string    `json:"created"` // the occurrence's id; null when the series ended
-	Due       *time.Time `json:"due"`     // the occurrence's promised instant; null when the series ended
-	Skipped   int        `json:"skipped"` // occurrences that lapsed between the one this close settled and the close
+	Created   *string    `json:"occurrence"` // the next occurrence's id; null when the series ended
+	Due       *time.Time `json:"due"`        // the occurrence's promised instant; null when the series ended
+	Skipped   int        `json:"lapsed"`     // occurrences that lapsed between the one this close settled and the close
 	Completed bool       `json:"completed"`
 	Settled   *time.Time `json:"settled"` // the later day a bare-date close settled, at its 23:59:59; null otherwise
 }
@@ -93,7 +97,7 @@ func (a *App) planRepeat(idx *core.Index, t *core.Task, was, lane string, now ti
 	}
 
 	due := step.next.UTC()
-	// Everything carries over except what the close settles (closed, reviewed),
+	// Everything carries over except what the close settles (closed),
 	// what the rule computes (due), what belonged to THIS occurrence's run
 	// (deps — a satisfied edge is not a promise about the next cycle), and its
 	// POSITION: priority is relative to a lane, and the occurrence is born in a
@@ -101,16 +105,17 @@ func (a *App) planRepeat(idx *core.Index, t *core.Task, was, lane string, now ti
 	// — a copied number tied an existing task in the default lane and sorted
 	// ahead of it.
 	occurrence := core.Task{
-		ID: id, Title: t.Title, Status: a.Cfg.DefaultLane,
+		ID: id, Title: t.Title, Lane: a.Cfg.DefaultLane,
 		Value: cloneIntp(t.Value), Effort: cloneIntp(t.Effort),
 		Labels:    append([]string(nil), t.Labels...),
 		Repos:     append([]string(nil), t.Repos...),
 		Deps:      nil,
 		Refs:      append([]string(nil), t.Refs...),
 		Checklist: resetChecklist(t.Checklist),
-		Created:   now, Updated: now, Body: core.BodyPath(id),
+		Created:   now, Updated: now,
 		Epic: t.Epic, Due: &due,
 		Repeat: rule, RepeatAnchor: &anchorUTC,
+		AssigneeRepo: t.AssigneeRepo,
 	}
 	// The copied prose keeps pointing at the PREDECESSOR's attachments. Copying
 	// them per cycle was the obvious answer and the wrong one: it duplicates
@@ -140,7 +145,7 @@ type seriesStep struct {
 // goes here, never beside a caller.
 func (a *App) planSeriesStep(t *core.Task, was, lane string, now time.Time) (*seriesStep, error) {
 	// A TRANSITION into the done lane, not the mere fact of ending there. A task
-	// that is ALREADY closed cannot be closed again, and `set <closed-id> -s done
+	// that is ALREADY closed cannot be closed again, and `set <closed-id> --lane done
 	// --repeat X` would otherwise arm a rule and immediately spend it — minting a
 	// fresh occurrence on every invocation, from a task nothing is working on.
 	if lane != a.Cfg.DoneLane || was == a.Cfg.DoneLane || t.Repeat == "" {
@@ -217,7 +222,7 @@ func unexpandableRule(id string, err error) error {
 // 17:20" was that day's own 23:59:59 point. And a chore closed one
 // afternoon late got an occurrence due that same night, which the next
 // afternoon's close was late for again — every close late, forever, with a
-// due-overdue ERROR on the board's gate each day. Settling the day heals
+// due-overdue finding on the board each day. Settling the day heals
 // the chain after one late close. Its cost is deliberate and documented: a
 // close just past midnight settles the NEW day, so closing yesterday's
 // daily at 00:10 consumes today's (re-date the occurrence with `set <id>
@@ -253,7 +258,7 @@ func (a *App) repeatWindow(t *core.Task, now time.Time) (after, lo, hi time.Time
 		// gives: on a day whose local midnight the zone skips, time.Date lands on
 		// 23:00 the day BEFORE, and the lapse window then stops an hour early —
 		// dropping the occurrence that fell at 23:59:59 the previous evening and
-		// under-reporting `skipped` by one.
+		// under-reporting `lapsed` by one.
 		hi = dayStart(settledDay.Year(), settledDay.Month(), settledDay.Day(), loc)
 		// after and lo are the same recur.Wall of their own days, so they differ
 		// exactly when the close settled a later day than the due's.
@@ -336,7 +341,7 @@ func occurrenceBodies(pending []*pendingOccurrence) map[string]string {
 func (a *App) insertOccurrences(idx *core.Index, pending []*pendingOccurrence) {
 	for _, p := range pending {
 		if p != nil {
-			p.task.Priority = idx.NextPriority(p.task.Status, a.Cfg.PriorityDefault, a.Cfg.PriorityStep)
+			p.task.Priority = idx.NextPriority(p.task.Lane, a.Cfg.PriorityDefault, a.Cfg.PriorityStep)
 			idx.Add(p.task)
 		}
 	}
@@ -433,7 +438,7 @@ func (p *seriesPool) previousOf(id string) string {
 //     UTF-8 BOM ahead of the line counts, since the pattern is anchored at the
 //     body's first byte;
 //   - a close whose `closed` and whose occurrence came from two clock reads —
-//     every close path before v10.0.0, `set -s done` until t-ss27 — whenever a
+//     every close path before v10.0.0, `set --lane done` until t-ss27 — whenever a
 //     second boundary fell between the two;
 //   - the other way round, a body HAND-WRITTEN to open with `previous: [[N]]`
 //     on a task created in N's closing second is believed, even when N never
@@ -456,7 +461,7 @@ func (a *App) handedOnTo(t *core.Task, p *seriesPool) *TaskRef {
 	return nil
 }
 
-// resetChecklist copies the items with every box unchecked: the steps are the
+// resetChecklist copies the items with every epic unchecked: the steps are the
 // chore's, the ticks were this occurrence's.
 func resetChecklist(items []core.ChecklistItem) []core.ChecklistItem {
 	if len(items) == 0 {
@@ -527,7 +532,7 @@ func (a *App) compileRepeat(subject, spec string) (string, error) {
 	}
 	if a.Cfg.DefaultLane == a.Cfg.DoneLane {
 		// The occurrence is born in the default lane. If that IS the done lane it
-		// would be closed at birth holding a live rule — the state `add -s done
+		// would be closed at birth holding a live rule — the state `add --lane done
 		// --repeat` refuses — and nothing would ever fire it.
 		return "", core.Validationf(subject, "this board's default lane (%q) is its done lane, so a generated occurrence would be closed at birth — recurrence needs a board whose [lanes].default is open", a.Cfg.DefaultLane)
 	}
@@ -642,7 +647,7 @@ func (a *App) SetRepeatWarnings(t *core.Task, o SetOpts, was *time.Time) []strin
 // The occurrences passed over are counted from the old due — the slot it
 // stood for — not from where a close now would start: the sentence says what
 // lies between the two dates, and an overdue task moved ahead also loses the
-// lapse a late close would have reported as `skipped`. A deadline is answered
+// lapse a late close would have reported as `lapsed`. A deadline is answered
 // by where it belongs, since no write to this task can keep one across
 // occurrences.
 //
@@ -763,12 +768,10 @@ func offerRebind(t *core.Task, due time.Time, spelling string, loc *time.Locatio
 }
 
 // calendarChange is one change of the board's calendar as a note words it: the
-// two zones, how each is named (an undeclared side is this machine's), and
-// whether this binary may write the tasks a note would offer a fix for.
+// two zones, and how each is named (an undeclared side is this machine's).
 type calendarChange struct {
 	was, now         *time.Location
 	wasName, nowName string
-	readOnly         bool
 }
 
 // calendarChangeWarnings is what a config write that changes the board's
@@ -820,9 +823,6 @@ func (a *App) calendarChangeWarnings(next *config.Config) []string {
 	if err != nil {
 		return []string{fmt.Sprintf("the board's tasks could not be read (%v), so the series whose dates this calendar change moves are not listed — `furrow show <id>` prints what a series reads in the new calendar", err)}
 	}
-	// Every fix a note offers is a write to a task, which a layout older than
-	// this binary's refuses (core.CheckWritable) though this write went through.
-	c.readOnly = a.Store.Writable() != nil
 	var out []string
 	live := 0
 	for i := range idx.Tasks {
@@ -919,9 +919,6 @@ func (a *App) calendarChangeNote(t *core.Task, c calendarChange) string {
 		return note
 	}
 	dueDay := day(*t.Due)
-	if c.readOnly {
-		return note + "; putting it back is a write to the task, and this board's layout is older than this furrow writes — run `furrow upgrade` first"
-	}
 	due, err := parseDueAt(dueDay, a.Clock.Now(), c.now)
 	if anchorMoved {
 		offer := rebindOffer{refused: err}

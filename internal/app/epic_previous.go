@@ -2,93 +2,93 @@ package app
 
 import (
 	"strings"
+	"time"
 )
 
 // PreviousActive is the "return here" candidate `epic done`/`epic deactivate`
-// attach to their output: among the open boxes sharing a free repo with the
-// box being left, the most recently activated one that can open — i.e. the
-// focus a session in that repo most likely stepped away from. At is the activation stamp
-// exactly as recordSwitch wrote it (switchStampLayout: minute precision, UTC,
-// no zone suffix).
+// attach to their output: among the open epics sharing a free repo with the
+// epic being left, the most recently activated one that can open — i.e. the
+// focus a session in that repo most likely stepped away from. At is that
+// epic's `activated` (core.Epic.Activated), an instant like every other one
+// furrow emits: RFC3339 in --json.
 //
-// A box named here can be activated as far as the slot rule goes: no repo it
-// spans is held by another active box. So `epic activate <id>` is the command
+// An epic named here can be activated as far as the slot rule goes: no repo it
+// spans is held by another active epic. So `epic activate <id>` is the command
 // the caller prints, and a JSON consumer can run it.
 type PreviousActive struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	At    string `json:"at"`
+	ID    string    `json:"id"`
+	Title string    `json:"title"`
+	At    time.Time `json:"at"`
 }
 
-// PreviousWaiting is why there is no previous box although a record exists:
-// the newest-recorded candidate, which `epic activate` would refuse
-// (epic-active-clash) because another active box holds a repo it spans. Held
+// PreviousWaiting is why there is no previous epic although one was activated
+// before: the candidate activated last, which `epic activate` would refuse
+// (epic-active-clash) because another active epic holds a repo it spans. Held
 // names those slots (repo -> epic). It is text for the human line only; the
 // JSON `previous` key stays null, as for every other "no suggestion".
 type PreviousWaiting struct {
 	ID    string
 	Title string
-	At    string
+	At    time.Time
 	Held  map[string]string
 }
 
 // PreviousActiveSuggest computes the previous-active suggestion for leaving
-// exceptID (the box being closed/deactivated — the place being LEFT, so never
+// exceptID (the epic being closed/deactivated — the place being LEFT, so never
 // a candidate itself). held is set instead when there is nothing to return
-// to: every repo of the box being left still has an active box (the repo as
-// the left box spells it -> that box's id).
+// to: every repo of the epic being left still has an active epic (the repo as
+// the left epic spells it -> that epic's id).
 //
-// The mechanism is deliberately STATELESS: furrow records nothing new and
-// keeps no "previous" pointer to go stale — it re-reads the activation log
-// recordSwitch already writes into each epic's body (the same lines sync's
-// switchLineRe publishes) and computes the answer fresh every time, per the
-// operating rule "never record where to return; compute it, and when it
-// cannot be computed, ask the human". Consequently:
+// furrow keeps no "previous" pointer to go stale: the answer is computed
+// fresh every time from each epic's `activated` (core.Epic.Activated, the
+// instant `epic activate` last opened it), per the operating rule "never
+// record where to return; compute it, and when it cannot be computed, ask the
+// human". Until v13 the record was a line in each epic's body, read back by a
+// regular expression; the body is not read any more. Consequently:
 //
-//   - Only boxes sharing a FREE repo of the box being left are candidates — a
-//     repo no other active box holds, folded as the slot map compares repos.
+//   - Only epics sharing a FREE repo of the epic being left are candidates — a
+//     repo no other active epic holds, folded as the slot map compares repos.
 //     The answer is the focus a session in THAT repo stepped away from:
-//     board-wide recency handed nearly every box on a central board another
+//     board-wide recency handed nearly every epic on a central board another
 //     repo's focus (t-b5q5). A repo still held already has its focus, so
-//     closing a parked box beside it leaves nothing to return to (held), and
-//     a box suggested there would be one `epic activate` refuses. An active
-//     box never qualifies, since it holds its own repos. A box with no repo
+//     closing a parked epic beside it leaves nothing to return to (held), and
+//     an epic suggested there would be one `epic activate` refuses. An active
+//     epic never qualifies, since it holds its own repos. An epic with no repo
 //     shares none, so leaving it answers unknown.
 //   - A candidate may span MORE repos than the one it shares, and one of
-//     those may be held. Such a box is passed over: `epic activate` refuses
-//     it, so the next-newest box that can open is the answer (until t-aerf
-//     the held box was named with a command that was refused). When nothing
-//     can open, PreviousWaitingAmong names the newest box passed over, so
+//     those may be held. Such an epic is passed over: `epic activate` refuses
+//     it, so the next-newest epic that can open is the answer (until t-aerf
+//     the held epic was named with a command that was refused). When nothing
+//     can open, PreviousWaitingAmong names the newest epic passed over, so
 //     the caller can say why instead of "no record".
-//   - Only OPEN boxes are candidates: a closed box cannot be activated.
-//   - Best-effort, never an error: an unreadable epic set or body is a silent
-//     skip — a suggestion must not fail the mutation it rides on. nil means
-//     UNKNOWN (no record found), and the caller says so rather than guessing;
-//     activation records only exist since v6 (2026-07-29), so unknown is the
-//     expected answer on older boxes.
-//   - Stamps are minute-precision UTC (switchStampLayout), so records written
-//     on different machines compare directly. The answer is a suggestion
-//     only: the human confirms it by running `epic activate` (furrow never
-//     activates on its own).
+//   - Only OPEN epics are candidates: a closed epic cannot be activated.
+//   - Best-effort, never an error: an unreadable epic set is a silent nil —
+//     a suggestion must not fail the mutation it rides on. nil means UNKNOWN
+//     (no epic there was ever activated), and the caller says so rather than
+//     guessing.
+//   - The answer is a suggestion only: the human confirms it by running
+//     `epic activate` (furrow never activates on its own).
 //
-// A same-stamp tie breaks to the smaller id, so the answer is deterministic.
+// A same-instant tie breaks to the smaller id, so the answer is deterministic
+// (every stamp `furrow upgrade` carried over from a v12 body is a whole
+// minute, so ties there are real).
 func (a *App) PreviousActiveSuggest(exceptID string) (prev *PreviousActive, held map[string]string) {
 	return a.PreviousActiveAmong(exceptID, nil)
 }
 
-// PreviousActiveAmong is PreviousActiveSuggest over a subset of the left box's
+// PreviousActiveAmong is PreviousActiveSuggest over a subset of the left epic's
 // repos — the freed slots a declared successor does not cover (v12), so the
 // return suggestion speaks only for what the plan left unanswered. nil =
-// every repo of the box (PreviousActiveSuggest's whole answer).
+// every repo of the epic (PreviousActiveSuggest's whole answer).
 func (a *App) PreviousActiveAmong(exceptID string, only []string) (prev *PreviousActive, held map[string]string) {
 	prev, held, _ = a.previousAmong(exceptID, only)
 	return prev, held
 }
 
 // PreviousWaitingAmong answers for the same question as PreviousActiveAmong
-// when that one found no box: the newest-recorded candidate passed over
+// when that one found no epic: the candidate activated last, passed over
 // because a slot it needs is held, or nil when there was none. It is nil
-// whenever PreviousActiveAmong names a box.
+// whenever PreviousActiveAmong names an epic.
 func (a *App) PreviousWaitingAmong(exceptID string, only []string) *PreviousWaiting {
 	_, _, waiting := a.previousAmong(exceptID, only)
 	return waiting
@@ -99,7 +99,7 @@ func (a *App) previousAmong(exceptID string, only []string) (prev *PreviousActiv
 	if err != nil {
 		return nil, nil, nil
 	}
-	holder := map[string]string{} // folded repo -> the active box holding its slot
+	holder := map[string]string{} // folded repo -> the active epic holding its slot
 	var leaving []string
 	for i := range epics {
 		e := &epics[i]
@@ -129,23 +129,16 @@ func (a *App) previousAmong(exceptID string, only []string) (prev *PreviousActiv
 	if len(free) == 0 {
 		return nil, held, nil
 	}
-	newer := func(at, id, thanAt, thanID string) bool {
-		return at > thanAt || (at == thanAt && id < thanID)
+	newer := func(at time.Time, id string, thanAt time.Time, thanID string) bool {
+		return at.After(thanAt) || (at.Equal(thanAt) && id < thanID)
 	}
 	for i := range epics {
 		e := &epics[i]
-		if e.ID == exceptID || !e.IsOpen() || !anyRepoMatch(e.Repos, free) {
+		if e.ID == exceptID || !e.IsOpen() || e.Activated == nil || !anyRepoMatch(e.Repos, free) {
 			continue
 		}
-		body, err := a.Store.LoadBody(e.ID)
-		if err != nil {
-			continue
-		}
-		at := latestActivation(body)
-		if at == "" {
-			continue
-		}
-		// The left box holds nothing here, whether or not its write has
+		at := *e.Activated
+		// The left epic holds nothing here, whether or not its write has
 		// landed yet — so the local holder map, not heldSlots.
 		var blocked map[string]string
 		for _, r := range e.Repos {
@@ -169,19 +162,4 @@ func (a *App) previousAmong(exceptID string, only []string) (prev *PreviousActiv
 		waiting = nil
 	}
 	return prev, nil, waiting
-}
-
-// latestActivation returns the newest recordSwitch stamp in body ("" when it
-// holds none), read with the same switchLineRe sync uses so the log's consumers
-// can never disagree on what an activation line is. Every stamp is UTC in the
-// zero-padded fixed-width switchStampLayout, so plain string comparison IS
-// chronological order.
-func latestActivation(body string) string {
-	latest := ""
-	for _, line := range strings.Split(body, "\n") {
-		if m := switchLineRe.FindStringSubmatch(line); m != nil && m[1] > latest {
-			latest = m[1]
-		}
-	}
-	return latest
 }

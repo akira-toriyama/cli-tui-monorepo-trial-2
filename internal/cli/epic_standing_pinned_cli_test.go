@@ -10,7 +10,7 @@ import (
 // explicit =false clears, and the displays (ls / show / brief / next) follow.
 func TestEpicSetStandingPinned(t *testing.T) {
 	initStore(t)
-	mandate := addEpic(t, "mandate box", "-r", "o/r")
+	mandate := addEpic(t, "mandate epic", "-r", "o/r")
 
 	out, code := run(t, "--json", "epic", "set", mandate, "--standing", "--pinned")
 	if code != 0 {
@@ -60,20 +60,20 @@ func TestEpicSetStandingPinned(t *testing.T) {
 	}
 }
 
-// The pass-through, end to end: with another box active, the pinned box's task
+// The pass-through, end to end: with another epic active, the pinned epic's task
 // leads `next` and the brief header names the channel.
 func TestNextAndBriefSurfacePinnedChannel(t *testing.T) {
 	initStore(t)
 	focus := addEpic(t, "the focus", "-r", "o/r")
-	mandate := addEpic(t, "mandate box", "-r", "o/r")
+	mandate := addEpic(t, "mandate epic", "-r", "o/r")
 	if _, code := run(t, "epic", "set", mandate, "--standing", "--pinned"); code != 0 {
 		t.Fatal("set")
 	}
 	if _, code := run(t, "epic", "activate", focus); code != 0 {
 		t.Fatal("activate")
 	}
-	focusTask := addTask(t, "focus work", "-e", focus, "-s", "ready")
-	order := addTask(t, "an instruction", "-e", mandate, "-s", "ready")
+	focusTask := addTask(t, "focus work", "-e", focus, "--lane", "ready")
+	order := addTask(t, "an instruction", "-e", mandate, "--lane", "ready")
 
 	out, code := run(t, "next")
 	if code != 0 {
@@ -107,7 +107,7 @@ func TestNextAndBriefSurfacePinnedChannel(t *testing.T) {
 	}
 }
 
-// TestBriefCollapsesQuietPinned: an empty pinned box (a mandate inbox's healthy
+// TestBriefCollapsesQuietPinned: an empty pinned epic (a mandate inbox's healthy
 // state) is a count line — human and JSON (`pinned_quiet`) — not a header row.
 func TestBriefCollapsesQuietPinned(t *testing.T) {
 	initStore(t)
@@ -121,7 +121,7 @@ func TestBriefCollapsesQuietPinned(t *testing.T) {
 		t.Fatal(out)
 	}
 	if strings.Contains(out, "📌 "+mandate) {
-		t.Errorf("an empty pinned box must not get a header row:\n%s", out)
+		t.Errorf("an empty pinned epic must not get a header row:\n%s", out)
 	}
 	if !strings.Contains(out, "+1 quiet pinned") {
 		t.Errorf("the hidden channel must surface as a count:\n%s", out)
@@ -132,7 +132,7 @@ func TestBriefCollapsesQuietPinned(t *testing.T) {
 		t.Fatal(out)
 	}
 	var v struct {
-		Pinned      []any `json:"pinned"`
+		Pinned      []any `json:"pinned_epics"`
 		PinnedQuiet int   `json:"pinned_quiet"`
 	}
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
@@ -142,7 +142,7 @@ func TestBriefCollapsesQuietPinned(t *testing.T) {
 		t.Errorf("want pinned omitted and pinned_quiet 1, got %+v", v)
 	}
 
-	addTask(t, "an instruction", "-e", mandate, "-s", "ready")
+	addTask(t, "an instruction", "-e", mandate, "--lane", "ready")
 	out, code = run(t, "brief")
 	if code != 0 {
 		t.Fatal(out)

@@ -1,7 +1,7 @@
 package app
 
 import (
-	"strings"
+	"fmt"
 
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
@@ -11,66 +11,82 @@ import (
 // and BOTH carry a meta.json. Raising only the hot one leaves the archive on the
 // old layout, where the next `furrow archive` would meet its own write gate and
 // fail on a store nobody remembers exists.
-//
-// The v6 fields report the one SEMANTIC conversion an upgrade performs (v5 ->
-// v6: `type:"epic"` tasks become epic entities, `parent` edges become `epic`
-// membership, bodies follow their epic). They are all zero on any other hop,
-// and omitted from the JSON then.
 type UpgradeStore struct {
-	Path  string `json:"path"`  // absolute store path
-	From  int    `json:"from"`  // the layout it declares now (0 = unstamped)
-	To    int    `json:"to"`    // the layout it will declare after
-	Tasks int    `json:"tasks"` // task shards after the migration (what Save re-serializes)
-	// EpicsRewritten and ReposRewritten count the epics/ and repos/ shards
-	// whose bytes were not the current marshaller's (Store.StaleEpicShards) and
-	// are re-saved: the same number in preview and apply. Always present; 0
-	// when every such shard was already in today's shape. A v6 hop's newly
-	// created epics are Epics below, not counted here.
+	Path string `json:"path"`        // absolute store path
+	From int    `json:"from_schema"` // the layout it declares now (0 = unstamped)
+	To   int    `json:"to_schema"`   // the layout it will declare after
+	// Tasks counts the task shards the conversion rewrites: every one in a
+	// store below this layout, and in a store that already declares it (From
+	// == To) the ones left in the older shape.
+	Tasks int `json:"tasks_rewritten"`
+	// EpicsRewritten counts the epics/ shards the upgrade writes — the ones a
+	// conversion step changed (on a v12 board that is every epic: each one
+	// loses its `body` path) and the ones whose bytes were not the current
+	// marshaller's (Store.StaleEpicShards): the same number in preview and
+	// apply. Always present; 0 when every such shard was already in today's
+	// shape.
 	EpicsRewritten int `json:"epics_rewritten"`
-	ReposRewritten int `json:"repos_rewritten"`
-
-	// Epics lists each `type:"epic"` task and the epic it becomes — the same
-	// rows in preview and apply, because the new id is DERIVED from the old
-	// ([ids].epic_prefix + the task id's suffix), never minted at random.
-	Epics []core.V6Conversion `json:"epics,omitempty"`
-	// Rehomed counts tasks whose retired `parent` edge became `epic` membership.
-	Rehomed int `json:"rehomed,omitempty"`
-	// BodiesRenamed counts bodies/t-….md files that follow their task into
-	// bodies/e-….md.
-	BodiesRenamed int `json:"bodies_renamed,omitempty"`
-	// LinksRewritten counts live [[t-…]] mentions of converted epics rewritten
-	// to [[e-…]] across every body (documentation inside code stays verbatim).
-	LinksRewritten int `json:"links_rewritten,omitempty"`
-	// Kept lists the retired keys the migration deliberately left parked for a
-	// human (lint's unknown-shard-key keeps naming them until someone decides).
-	Kept []core.V6Kept `json:"kept,omitempty"`
-	// DroppedDeps lists the dep edges removed because their target became an
-	// epic (an unresolvable dep would wedge the task out of `furrow next`
-	// forever); each drop is recorded as a note in the task's body.
-	DroppedDeps []core.V6DroppedDep `json:"dropped_deps,omitempty"`
+	// Dropped is what the conversion leaves behind — the record v13 has no
+	// place for. The same numbers in preview and apply, and always present,
+	// so "nothing was lost" is a 0 a machine can read.
+	Dropped UpgradeDropped `json:"dropped"`
 }
 
-// UpgradeReport is what `furrow upgrade` emits. Changed says whether anything is
-// out of date at all; Applied distinguishes the default preview from a real run,
-// so a machine can tell "nothing to do" (changed:false) from "I would do this"
-// (changed:true, applied:false) without parsing prose.
+// UpgradeDropped counts what a store loses to the v12 -> v13 conversion: the
+// review record, which v13 does not have.
+type UpgradeDropped struct {
+	// Reviewed is the task and epic shards that carried a `reviewed` stamp
+	// (a null one is not counted: it said "never").
+	Reviewed int `json:"reviewed"`
+	// Repos is the repos/*.json files removed — the per-repo review records.
+	// `repo_shards`, not `repos`: that key is a task's or an epic's list of
+	// repositories.
+	Repos int `json:"repo_shards"`
+}
+
+// UpgradeReport is what `furrow upgrade` emits. Pending says a store is out of
+// date and this run left it so (the default preview); Applied says --yes
+// converted it, so a machine can tell "nothing to do" (both false) from "I
+// would do this" (pending:true) and "done" (applied:true) without parsing
+// prose. A store is out of date when it declares an older layout, and also
+// when it declares this one and still holds shards in the older shape: that
+// store is listed with From == To, and Pending / Applied mean the same.
 type UpgradeReport struct {
-	From    int            `json:"from"`    // the oldest store's current layout
-	To      int            `json:"to"`      // core.SchemaVersion
-	Changed bool           `json:"changed"` // any store is behind
-	Applied bool           `json:"applied"` // --yes was passed and the write happened
+	From    int            `json:"from_schema"` // the oldest store's current layout
+	To      int            `json:"to_schema"`   // core.SchemaVersion
+	Pending bool           `json:"pending"`     // a store is out of date and this run did not convert it
+	Applied bool           `json:"applied"`     // --yes was passed and the write happened
 	Stores  []UpgradeStore `json:"stores"`
 }
 
-// pendingUpgrade is one outdated store, loaded and planned but not yet written —
-// the unit pass 1 hands to pass 2.
+// pendingUpgrade is one outdated store, loaded and converted in memory but not
+// yet written.
 type pendingUpgrade struct {
-	sv    storeVersion
-	idx   *core.Index
-	plans []core.V6Epic
-	// The epics/ and repos/ shards to re-save. Listed in pass 1 so a shard
-	// that does not parse refuses the upgrade before the first write.
-	staleEpics, staleRepos []string
+	sv  storeVersion
+	idx *core.Index
+	// tasks is how many task shards the conversion rewrites.
+	tasks int
+	// epics are the epics a convertEpicsV13 step changed, as they will be
+	// saved.
+	epics []core.Epic
+	// The epics/ shards to re-save. Listed before any write so a shard that
+	// does not parse refuses the upgrade before the first one.
+	staleEpics []string
+	// dropped is what the conversion left behind, counted while converting.
+	dropped UpgradeDropped
+}
+
+// epicsRewritten counts the epics/ shards the apply writes: the ones a step
+// changed and the ones only re-spelled, an epic in both counted once.
+func (p pendingUpgrade) epicsRewritten() int {
+	ids := map[string]bool{}
+	for i := range p.epics {
+		ids[p.epics[i].ID] = true
+	}
+	for _, id := range p.staleEpics {
+		ids[id] = true
+	}
+	return len(ids)
 }
 
 // Upgrade raises the board's on-disk layout version to the one this binary
@@ -85,18 +101,35 @@ type pendingUpgrade struct {
 // every caller's pin, THEN upgrade — is a human's to run; furrow cannot see the
 // fleet's pins, so it previews by default and states the checklist.
 //
-// Every hop re-serializes ALL three shard kinds, not tasks alone: Save rewrites
-// the task shards, resaveStaleShards the epics/ and repos/ ones an older layout
-// wrote (a hop that makes a key required is otherwise honoured by tasks only).
+// It starts from core.UpgradeFloor and no lower: a board below the floor is
+// refused whole (schema-too-old, exit 2) before any store is loaded, because
+// the conversions that would have carried it up are no longer in this binary.
 //
-// Crossing v6 is not just a re-stamp: the retired v5 `type`/`parent` keys —
-// parked in extras, since this binary has no such fields — are converted
-// (core/migrate_v6.go) rather than stranded as unknown keys forever. The run is
-// TWO passes because the conversion map must be global before any store is
-// rewritten: a hot task's parent can point at an epic that was archived.
+// Every hop re-serializes BOTH shard kinds, not tasks alone: Save rewrites
+// the task shards, resaveStaleShards the epics/ ones an older layout wrote (a
+// hop that makes a key required is otherwise honoured by tasks only). What a
+// hop changes beyond the spelling — a key renamed, dropped or carried in from
+// somewhere else — is convertV13's and convertEpicsV13's, and nowhere else;
+// a shard kind the layout dropped is removed by the store
+// (RemoveRetiredShards).
 //
-// A board that is already current is a clean no-op (Changed:false, zero bytes
-// written, exit 0), so this is safe to run at any time.
+// The run is three steps so that what can be refused is refused before the
+// first byte moves: gate every store, then load and convert every outdated one
+// in memory (a shard that does not parse, or an id held twice, stops here),
+// then write them. A write that fails part-way puts that store's version
+// back (upgradeStopped), so the next run converts what this one did not reach.
+//
+// Outdated is asked of the SHARDS as well as of meta.json. A store that
+// already declares this layout can still hold shards in the older shape: the
+// version is raised before the shards are written, so a run killed outright
+// leaves them, and git brings them in afterwards (a clone's unpushed write
+// from before the flag day, a branch cut before it). Such a store is loaded
+// like an older one and only its older-shaped records are converted (leftover),
+// through the same steps — each is a no-op on a record already converted — so
+// the run after a kill ends where an uninterrupted one does.
+//
+// A board that is current in both senses is a clean no-op (Pending:false, zero
+// bytes written, exit 0), so this is safe to run at any time.
 func (a *App) Upgrade(apply bool) (*UpgradeReport, error) {
 	if a.Dir == "" {
 		return nil, core.Internalf("", "upgrade requires a file-backed store")
@@ -105,15 +138,14 @@ func (a *App) Upgrade(apply bool) (*UpgradeReport, error) {
 	rep := &UpgradeReport{To: core.SchemaVersion, Stores: []UpgradeStore{}}
 	// `from` is the OLDEST store's version, not the hot one's. Taking it from the
 	// hot store alone made a board whose only outdated store was the archive report
-	// {"from":4,"to":4,"changed":true} — two keys contradicting each other, and a
+	// from 4, to 4 and "something to do" — keys contradicting each other, and a
 	// machine branching on from != to reads "nothing to do".
 	rep.From = core.SchemaVersion
 
-	// Pass 1: load every outdated store and plan its epic conversions.
-	var pend []pendingUpgrade
-	conv := map[string]string{}
-	derived := map[string]string{} // epic id -> the task it was derived from
-	for _, t := range a.boardStores() {
+	// Gate every store before loading any, so the answer does not depend on
+	// which store is read first.
+	stores := a.boardStores()
+	for _, t := range stores {
 		if t.Err != nil {
 			return nil, t.Err
 		}
@@ -124,107 +156,253 @@ func (a *App) Upgrade(apply bool) (*UpgradeReport, error) {
 		if err := core.CheckSchemaVersion(t.Version); err != nil {
 			return nil, err
 		}
+	}
+	for _, t := range stores {
 		if t.Version < rep.From {
 			rep.From = t.Version
 		}
-		if t.Version == core.SchemaVersion {
+		// The floor is for a store the write gate calls outdated. One it would
+		// stamp itself (no meta.json and no task shard — Store.Writable) has no
+		// old layout to convert from, and upgrade stamps it as the first
+		// ordinary write would. Any other answer from the gate is not about the
+		// layout and is returned as it is.
+		werr := t.Store.Writable()
+		if werr == nil {
 			continue
 		}
-		idx, err := t.Store.Load()
-		if err != nil {
+		if ce := core.AsError(werr); ce == nil || ce.Kind != core.KindSchemaUpgradeRequired {
+			return nil, werr
+		}
+		if err := core.CheckUpgradable(t.Version); err != nil {
+			if ce := core.AsError(err); ce != nil && t.Path != a.Dir {
+				return nil, ce.WithPrefixf("%s: ", t.Path)
+			}
 			return nil, err
 		}
-		plans := core.PlanV6Epics(idx, a.migrationEpicID, a.taskArrivesClosed)
-		for _, p := range plans {
-			// The derived id must be genuinely fresh. A clash can only come from a
-			// hand-made shape (an id missing the task prefix, or a hand-created
-			// epics/ shard on a pre-v6 board) — refuse rather than guess, so the
-			// human resolves it with the evidence intact. conv is keyed by TASK id,
-			// so the clash test needs the reverse map.
-			if other, dup := derived[p.Epic.ID]; dup {
-				return nil, core.Internalf(p.TaskID,
-					"migration derives epic id %s for both %s and %s — resolve by hand and re-run",
-					p.Epic.ID, other, p.TaskID)
-			}
-			if _, exists, err := t.Store.LoadEpic(p.Epic.ID); err != nil {
-				return nil, err
-			} else if exists {
-				return nil, core.Internalf(p.TaskID,
-					"cannot convert %s: epic %s already exists in %s", p.TaskID, p.Epic.ID, t.Path)
-			}
-			conv[p.TaskID] = p.Epic.ID
-			derived[p.Epic.ID] = p.TaskID
-		}
-		staleEpics, err := t.Store.StaleEpicShards()
-		if err != nil {
-			return nil, a.inStore(t, err)
-		}
-		staleRepos, err := t.Store.StaleRepoShards()
-		if err != nil {
-			return nil, a.inStore(t, err)
-		}
-		pend = append(pend, pendingUpgrade{sv: t, idx: idx, plans: plans, staleEpics: staleEpics, staleRepos: staleRepos})
 	}
 
-	// Pass 2: rewrite each store with the whole board's conversion map.
-	for _, p := range pend {
-		rep.Changed = true
-		st := UpgradeStore{Path: p.sv.Path, From: p.sv.Version, To: core.SchemaVersion}
-		for _, pl := range p.plans {
-			st.Epics = append(st.Epics, core.V6Conversion{
-				TaskID: pl.TaskID, EpicID: pl.Epic.ID, Title: pl.Epic.Title, Closed: !pl.Epic.IsOpen(),
-			})
-			if p.sv.Store.BodyExists(pl.TaskID) {
-				st.BodiesRenamed++
-			}
-		}
-		ch := core.ApplyV6(p.idx, conv)
-		st.Rehomed, st.Kept, st.DroppedDeps = ch.Rehomed, ch.Kept, ch.DroppedDeps
-		st.Tasks = len(p.idx.Tasks)
-		st.EpicsRewritten, st.ReposRewritten = len(p.staleEpics), len(p.staleRepos)
-
-		if !apply {
-			n, err := a.countLinkRewrites(p.sv.Store, conv)
-			if err != nil {
-				return nil, err
-			}
-			st.LinksRewritten = n
-			rep.Stores = append(rep.Stores, st)
-			continue
-		}
-
-		// Write order is chosen so an interruption never leaves data existing
-		// NOWHERE: raise the version (unblocking this binary's writes), create the
-		// epics, and only then Save — which deletes the converted tasks' shards.
-		// The board repo is git, so recovery from any half-state is `git checkout`
-		// / `git revert` on the board, exactly as the flag-day docs say.
-		if err := p.sv.Store.SetBoardVersion(core.SchemaVersion); err != nil {
-			return nil, err
-		}
-		for _, pl := range p.plans {
-			e := pl.Epic
-			if err := p.sv.Store.SaveEpic(&e); err != nil {
-				return nil, err
-			}
-		}
-		if err := p.sv.Store.Save(p.idx); err != nil {
-			return nil, err
-		}
-		n, err := a.migrateBodiesApply(p.sv.Store, p.plans, conv, ch.DroppedDeps)
+	// Load and convert every outdated store. Nothing is written.
+	var pend []pendingUpgrade
+	for _, t := range stores {
+		// leftover: the store declares this layout, so only a record still in
+		// the older shape is converted, and with none of them the store is
+		// current and is not listed.
+		leftover := t.Version == core.SchemaVersion
+		view := t.Store.ForUpgrade()
+		idx, err := view.Load()
 		if err != nil {
 			return nil, err
 		}
-		// Last: this store's version is already stamped, so a re-run after a
-		// failure skips it. A failure here costs only shards still in the old
-		// shape, where one before the body migration would strand that too.
-		if err := resaveStaleShards(p.sv.Store, p.staleEpics, p.staleRepos); err != nil {
+		tasks := len(idx.Tasks)
+		if leftover {
+			tasks = 0
+			for i := range idx.Tasks {
+				if len(idx.Tasks[i].V12Keys()) > 0 {
+					tasks++
+				}
+			}
+		}
+		dropped := UpgradeDropped{Reviewed: convertV13(idx)}
+		// Save's own refusal, asked here: it would otherwise come after this
+		// store's version is raised. A store that takes no Save (writeUpgrade)
+		// is not asked: a duplicate id there is lint's to report.
+		if err := core.CheckUniqueIDs(idx); err != nil && (!leftover || tasks > 0) {
+			return nil, a.inStore(t, err)
+		}
+		var staleEpics []string
+		if !leftover {
+			if staleEpics, err = t.Store.StaleEpicShards(); err != nil {
+				return nil, a.inStore(t, err)
+			}
+		}
+		retired, err := t.Store.RetiredShards()
+		if err != nil {
+			return nil, a.inStore(t, err)
+		}
+		dropped.Repos = len(retired)
+		// After the listing: it names a shard that does not parse by its
+		// path, which this load would not.
+		epics, reviewed, err := convertEpicsV13(view, leftover)
+		if err != nil {
+			return nil, a.inStore(t, err)
+		}
+		dropped.Reviewed += reviewed
+		if leftover && tasks == 0 && len(epics) == 0 && len(retired) == 0 {
+			continue
+		}
+		pend = append(pend, pendingUpgrade{sv: t, idx: idx, tasks: tasks, epics: epics, staleEpics: staleEpics, dropped: dropped})
+	}
+
+	// A worktree copy takes no upgrade, and its preview says so too: listing
+	// the stores there promised a --yes the store then refused, after the
+	// run had started. With nothing to convert the copy is a no-op like any
+	// current board.
+	if len(pend) > 0 {
+		if err := a.refuseInCopy("upgrade"); err != nil {
 			return nil, err
 		}
-		st.LinksRewritten = n
+	}
+
+	// Write each store.
+	rep.Pending = len(pend) > 0 && !apply
+	for _, p := range pend {
+		st := UpgradeStore{
+			Path: p.sv.Path, From: p.sv.Version, To: core.SchemaVersion,
+			Tasks:          p.tasks,
+			EpicsRewritten: p.epicsRewritten(), Dropped: p.dropped,
+		}
 		rep.Stores = append(rep.Stores, st)
+		if !apply {
+			continue
+		}
+
+		if err := writeUpgrade(p); err != nil {
+			return nil, upgradeStopped(p, err)
+		}
 		rep.Applied = true
 	}
 	return rep, nil
+}
+
+// writeUpgrade writes one store's conversion. The version is raised first: it
+// is what unblocks this binary's writes to the store. Then the tasks, the
+// epics a step changed, the epics/ shards that are only re-spelled, and last
+// the removal of the shard kind v13 dropped — last, so a run that stops
+// before it leaves the files for the next run to count and remove.
+func writeUpgrade(p pendingUpgrade) error {
+	s := p.sv.Store
+	if err := s.SetBoardVersion(core.SchemaVersion); err != nil {
+		return err
+	}
+	// A store that already declared this layout and has no task to convert
+	// takes no Save: it would respell shards the conversion has nothing to do
+	// with.
+	if p.sv.Version != core.SchemaVersion || p.tasks > 0 {
+		if err := s.Save(p.idx); err != nil {
+			return err
+		}
+	}
+	for i := range p.epics {
+		if err := s.SaveEpic(&p.epics[i]); err != nil {
+			return err
+		}
+	}
+	if err := resaveStaleShards(s, p.staleEpics); err != nil {
+		return err
+	}
+	_, err := s.RemoveRetiredShards()
+	return err
+}
+
+// upgradeStopped answers a write that failed part-way through a store: it
+// puts the store's version back to the one it declared, and says so in err.
+// A store left declaring v13 is skipped by the next `furrow upgrade`, and
+// every shard the failed run did not reach would then stay unconverted with
+// nothing reporting it — a task without its lane shows, an epic without its
+// `activated` does not, and after the upgrade no code reads the body it would
+// have come from. Declared old again, the store is refused by every read
+// until the upgrade is run again, and that run converts the rest: each step
+// is a no-op on a shard the failed run already wrote.
+//
+// A run killed outright cannot put anything back and leaves the version
+// raised; the next run finds the shards it did not reach by their shape
+// (Upgrade's leftover stores). A store that declared this layout before the
+// run has no version to put back either.
+func upgradeStopped(p pendingUpgrade, err error) error {
+	if p.sv.Version == 0 {
+		// A store the upgrade only stamps (no shard to convert): nothing to
+		// put back.
+		return err
+	}
+	if p.sv.Version == core.SchemaVersion {
+		prefix := fmt.Sprintf("upgrade stopped part-way in %s — run `furrow upgrade --yes` again to convert the rest: ", p.sv.Path)
+		if ce := core.AsError(err); ce != nil {
+			return ce.WithPrefixf("%s", prefix)
+		}
+		return core.Internalf("", "%s%v", prefix, err)
+	}
+	prefix := fmt.Sprintf("upgrade stopped part-way, and %s declares v%d again — run `furrow upgrade --yes` again to convert the rest: ", p.sv.Path, p.sv.Version)
+	if back := p.sv.Store.SetBoardVersion(p.sv.Version); back != nil {
+		prefix = fmt.Sprintf("upgrade stopped part-way, and %s still declares v%d (its v%d could not be put back: %v) — restore the board with git before anything reads it, then upgrade again: ",
+			p.sv.Path, core.SchemaVersion, p.sv.Version, back)
+	}
+	if ce := core.AsError(err); ce != nil {
+		return ce.WithPrefixf("%s", prefix)
+	}
+	return core.Internalf("", "%s%v", prefix, err)
+}
+
+// convertV13 is the v12 -> v13 conversion, and the ONE place it lives. Save and
+// resaveStaleShards only re-spell a shard in today's byte recipe; whatever v13
+// changes about what a shard SAYS is done here, on the loaded index, before
+// anything is written — so the preview reports the board the apply will write.
+//
+// v13 is furrow v11's layout, and each v11 change that moves a shard's shape
+// adds its step here in the same pull
+// request (a key v13 no longer has arrives parked in the record's extras —
+// the passthrough — and is consumed by name in core, which owns extras; an
+// epic step loads the epics beside the index, before any write, through the
+// same Store.ForUpgrade view — every other load refuses a board below this
+// layout).
+// Every step must be a no-op on a shard already in the v13 shape. A step that
+// writes a body goes through App.saveBody on the hot store: `furrow sync`
+// commits a tracked body only when the body journal names it (t-gqe6).
+//
+// The proof a step is right is TestUpgradeTurnsTheV12BoardIntoTheFrozenBoard:
+// testdata/board-v12 is a board a v12 furrow wrote, and upgrading it must give
+// fsstore's frozen board byte for byte. Its doc comment has the recipe for
+// moving both.
+//
+// Steps so far: each task's own (core.Task.ConvertV13 — `status` -> `lane`,
+// `anchor` -> `follows`, `reviewed` and `body` dropped), and each epic's own in
+// convertEpicsV13. It returns how many tasks carried a review stamp, the one
+// thing the steps lose.
+func convertV13(idx *core.Index) (reviewed int) {
+	for i := range idx.Tasks {
+		if idx.Tasks[i].ConvertV13() {
+			reviewed++
+		}
+	}
+	return reviewed
+}
+
+// convertEpicsV13 is convertV13 for the epics: it loads the store's epics
+// through view (Store.ForUpgrade — the one load that reads a v12 board), runs
+// each epic's own step (core.Epic.ConvertV13 — `activated` from the body's
+// last activation line, `reviewed` and `body` dropped) and returns the epics a step
+// changed, for the apply to save, with how many of them carried a review
+// stamp. Nothing is written here, and no body is.
+//
+// An epic with no body file has no record and is left as it is. A body that is
+// there and cannot be read refuses the upgrade before anything is written:
+// converting past it would drop that epic's record for good, and nothing
+// reads the body again afterwards.
+//
+// leftover is a store that already declares v13: there the step runs only on
+// an epic still carrying a v12 key. One without is a v13 epic, and a line in
+// its body that reads like an activation is prose, not a record to carry in.
+func convertEpicsV13(view core.Store, leftover bool) (changed []core.Epic, reviewed int, err error) {
+	epics, err := view.LoadEpics()
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range epics {
+		if leftover && len(epics[i].V12Keys()) == 0 {
+			continue
+		}
+		body, err := view.LoadBody(epics[i].ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		moved, dropped := epics[i].ConvertV13(body)
+		if moved {
+			changed = append(changed, epics[i])
+		}
+		if dropped {
+			reviewed++
+		}
+	}
+	return changed, reviewed, nil
 }
 
 // inStore completes a store-relative shard path in err for the archive store
@@ -236,13 +414,13 @@ func (a *App) inStore(t storeVersion, err error) error {
 	return err
 }
 
-// resaveStaleShards puts every listed epic and repo shard through today's
-// marshaller. Save does this for tasks on any write (it rewrites a shard whose
-// bytes moved from the canonical form); an epic or repo shard is written only
-// by an edit to that record, so without this pass a box made before a key
-// became required keeps lacking it across every upgrade and reads back as
-// `"deps": null`. A record gone since the listing is skipped.
-func resaveStaleShards(s Store, epics, repos []string) error {
+// resaveStaleShards puts every listed epic shard through today's marshaller.
+// Save does this for tasks on any write (it rewrites a shard whose bytes
+// moved from the canonical form); an epic shard is written only by an edit to
+// that epic, so without this pass an epic made before a key became required
+// keeps lacking it across every upgrade and reads back as `"deps": null`. A
+// record gone since the listing is skipped.
+func resaveStaleShards(s Store, epics []string) error {
 	for _, id := range epics {
 		e, ok, err := s.LoadEpic(id)
 		if err != nil {
@@ -255,140 +433,5 @@ func resaveStaleShards(s Store, epics, repos []string) error {
 			return err
 		}
 	}
-	for _, name := range repos {
-		rec, ok, err := s.LoadRepo(name)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if err := s.SaveRepo(rec); err != nil {
-			return err
-		}
-	}
 	return nil
-}
-
-// migrationEpicID derives the epic id a converted task keeps: the epic prefix
-// plus the task id's suffix (t-8qqz -> e-8qqz). Derived, not minted, for three
-// reasons that compound: the preview names the exact ids the apply will write,
-// a re-run derives the same ids (idempotence), and every [[t-…]] link is
-// rewritable by pure map lookup.
-func (a *App) migrationEpicID(taskID string) string {
-	return a.Cfg.EpicIDPrefix + strings.TrimPrefix(taskID, a.Cfg.IDPrefix)
-}
-
-// taskArrivesClosed decides whether a v5 epic-task becomes a CLOSED epic: it
-// carries a closed stamp, or sits in a terminal lane (icebox never stamps one).
-func (a *App) taskArrivesClosed(t *core.Task) bool {
-	return t.Closed != nil || a.Cfg.IsTerminal(t.Status)
-}
-
-// countLinkRewrites counts the live [[t-…]] links the migration would rewrite
-// across every body in the store — the preview's read-only twin of the sweep in
-// migrateBodiesApply (the apply reports the count the sweep actually performed).
-func (a *App) countLinkRewrites(s Store, conv map[string]string) (int, error) {
-	ids, err := s.ListBodyIDs()
-	if err != nil {
-		return 0, err
-	}
-	total := 0
-	for _, id := range ids {
-		body, err := s.LoadBody(id)
-		if err != nil {
-			return 0, err
-		}
-		_, n := core.RewriteV6Links(body, conv, a.Cfg.IDPrefix)
-		total += n
-	}
-	return total, nil
-}
-
-// migrateBodiesApply renames each converted task's body to its epic id (seeding
-// the same "# title" EpicAdd would when the task never had one — an epic
-// without a body file would fail lint's 1:1 check), then rewrites live [[t-…]]
-// links in every body, then appends a note for each dropped dep. Rename first,
-// sweep second, so the sweep covers the renamed bodies too; notes last, because
-// they already name the NEW ids and must not be swept.
-func (a *App) migrateBodiesApply(s Store, plans []core.V6Epic, conv map[string]string, drops []core.V6DroppedDep) (int, error) {
-	w := a.bodyWriterFor(s)
-	for _, pl := range plans {
-		if !s.BodyExists(pl.TaskID) {
-			if err := w.save(pl.Epic.ID, "# "+pl.Epic.Title+"\n"); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		body, err := s.LoadBody(pl.TaskID)
-		if err != nil {
-			return 0, err
-		}
-		if err := w.save(pl.Epic.ID, body); err != nil {
-			return 0, err
-		}
-		if err := w.del(pl.TaskID); err != nil {
-			return 0, err
-		}
-	}
-	ids, err := s.ListBodyIDs()
-	if err != nil {
-		return 0, err
-	}
-	total := 0
-	for _, id := range ids {
-		body, err := s.LoadBody(id)
-		if err != nil {
-			return 0, err
-		}
-		rewritten, n := core.RewriteV6Links(body, conv, a.Cfg.IDPrefix)
-		if n == 0 {
-			continue
-		}
-		if err := w.save(id, rewritten); err != nil {
-			return 0, err
-		}
-		total += n
-	}
-	// The dropped-dep record goes in the task's BODY — the progress record of
-	// authority — not just the one-shot upgrade report: "this task used to wait
-	// on that box" must survive into the next session.
-	for _, d := range drops {
-		body, err := s.LoadBody(d.TaskID)
-		if err != nil {
-			return 0, err
-		}
-		note := "(v6 migration) dropped dep on " + d.DepID + " — it became epic [[" + d.EpicID +
-			"]], and an epic cannot gate a task.\n"
-		if body != "" && !strings.HasSuffix(body, "\n") {
-			body += "\n"
-		}
-		if body != "" {
-			body += "\n"
-		}
-		if err := w.save(d.TaskID, body+note); err != nil {
-			return 0, err
-		}
-	}
-	return total, nil
-}
-
-// bodyWriter is the pair of body writes migrateBodiesApply performs, chosen
-// per store. The HOT store's go through App.saveBody/deleteBody so they ride
-// the body journal: an upgrade's renamed, link-rewritten and annotated bodies
-// are tracked-modified files, and a plain `furrow sync` — the very command the
-// CLI tells the operator to run next — commits such a body only when the
-// journal names it, so they stayed in pending_bodies, unpublished (t-gqe6).
-// The archive store's bodies are machine-sync paths that sync commits on
-// sight, so they write the store directly.
-type bodyWriter struct {
-	save func(id, body string) error
-	del  func(id string) error
-}
-
-func (a *App) bodyWriterFor(s Store) bodyWriter {
-	if s == a.Store {
-		return bodyWriter{save: a.saveBody, del: a.deleteBody}
-	}
-	return bodyWriter{save: s.SaveBody, del: s.DeleteBody}
 }

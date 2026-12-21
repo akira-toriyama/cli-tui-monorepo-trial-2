@@ -24,7 +24,7 @@ func newBoardCmd() *cobra.Command {
 			"— the repo scope that filters reads, and the lane vocabulary (lanes /\n" +
 			"next-lanes / default / done / terminal) plus the stale/archive windows. It is the\n" +
 			"introspection call for \"what lanes exist and what scope is active\" — so a\n" +
-			"typo'd `-s`/`move` need not be provoked to learn the lanes. --json emits the\n" +
+			"typo'd `--lane`/`move` need not be provoked to learn the lanes. --json emits the\n" +
 			"object; --ndjson emits it as one compact line.\n\n" +
 			"It also answers \"can I write here, and if not, which side is stale?\" without\n" +
 			"provoking an error:\n" +
@@ -77,7 +77,7 @@ func newBoardsCmd() *cobra.Command {
 			"boards does this machine know about?\" and the one-call bootstrap for a GUI\n" +
 			"front-end. The JSON is {config, boards: []}: `config` names the file read\n" +
 			"(whether or not it exists), and each entry carries the resolved store path\n" +
-			"and scopes, the DECLARED repo/label (\"auto\" cannot resolve without a\n" +
+			"and scopes, the DECLARED repo (\"auto\" cannot resolve without a\n" +
 			"checkout), `exists` (a store is there) beside `on_disk` (a directory is\n" +
 			"there at all — unreadable and missing differ), and the same vocabulary + schema keys as\n" +
 			"`furrow board` (one parser reads both). A missing board keeps an EMPTY\n" +
@@ -139,9 +139,6 @@ func printBoardsHuman(l *app.BoardsList) {
 	for _, b := range l.Boards {
 		fmt.Fprintf(out, "\n%s\n", b.Store)
 		fmt.Fprintln(out, boardStateLine(b))
-		if b.Label != "" {
-			fmt.Fprintf(out, "  add tag: %s\n", b.Label)
-		}
 		fmt.Fprintf(out, "  scopes: %s\n", strings.Join(b.Scopes, ", "))
 	}
 }
@@ -166,9 +163,6 @@ func printBoardHuman(b app.BoardInfo) {
 	fmt.Fprintf(out, "mode:     %s\n", b.Mode)
 	fmt.Fprintf(out, "layout:   %s (from source)\n", b.Layout)
 	fmt.Fprintf(out, "scope:    %s (auto_filter=%t)\n", scope, b.AutoFilter)
-	if b.DefaultLabel != "" {
-		fmt.Fprintf(out, "add tag:  %s\n", b.DefaultLabel)
-	}
 	if b.AutoCommit {
 		fmt.Fprintf(out, "autocommit: on (commits .furrow/ after each mutating command)\n")
 	}
@@ -186,8 +180,8 @@ func printBoardHuman(b app.BoardInfo) {
 	if tz == "" {
 		tz = "(process zone)"
 	}
-	fmt.Fprintf(out, "stale_days: %d, archive_older_than_days: %d, labels_required: %t, timezone: %s\n",
-		b.StaleDays, b.ArchiveOlderThanDays, b.LabelsRequired, tz)
+	fmt.Fprintf(out, "stale_days: %d, archive_older_than_days: %d, timezone: %s\n",
+		b.StaleDays, b.ArchiveOlderThanDays, tz)
 }
 
 // boardGitLine renders the board's git state for humans (doctor's gitLine is the
@@ -234,10 +228,9 @@ func boardGitLine(g app.BoardGit) string {
 func schemaLine(b app.BoardInfo) string {
 	switch b.SchemaState {
 	case app.SchemaOutdated:
-		return fmt.Sprintf("v%d (board) / v%d (binary) — READ-ONLY: run `furrow upgrade`",
+		return fmt.Sprintf("v%d (board) / v%d (binary) — OUTDATED: nothing reads or writes it until `furrow upgrade`",
 			b.SchemaVersion, b.BinarySchemaVersion)
 	case app.SchemaTooNew:
-		// Not "read-only" — this binary cannot read the board either.
 		return fmt.Sprintf("v%d (board) / v%d (binary) — UNREADABLE: this furrow is too old; update it",
 			b.SchemaVersion, b.BinarySchemaVersion)
 	case app.SchemaUnreadable:

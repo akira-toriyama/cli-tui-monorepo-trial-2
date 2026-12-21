@@ -17,15 +17,12 @@ func TestAddAssignsRandomIDAndSparsePriority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !idRe.MatchString(t1.ID) || t1.Status != "inbox" || t1.Priority != 100 {
+	if !idRe.MatchString(t1.ID) || t1.Lane != "inbox" || t1.Priority != 100 {
 		t.Errorf("first task wrong: %+v", t1)
 	}
 	t2, _ := a.Add("second", AddOpts{})
 	if t2.ID == t1.ID || t2.Priority != 110 { // distinct id, same lane -> +step
 		t.Errorf("second task should get a distinct id + priority 110: %+v", t2)
-	}
-	if t2.Body != "bodies/"+t2.ID+".md" {
-		t.Errorf("body path should match the id: %q", t2.Body)
 	}
 	if body, _ := a.Store.LoadBody(t2.ID); body != "# second\n" {
 		t.Errorf("body should seed a heading, got %q", body)
@@ -64,7 +61,7 @@ func TestAddManyGeneratesUniqueIDs(t *testing.T) {
 	a := newApp() // random (unseeded) memstore
 	specs := make([]AddSpec, 300)
 	for i := range specs {
-		specs[i] = AddSpec{Title: "batch", AddOpts: AddOpts{Status: "ready"}}
+		specs[i] = AddSpec{Title: "batch", AddOpts: AddOpts{Lane: "ready"}}
 	}
 	created, err := a.AddMany(specs, "--stdin")
 	if err != nil {
@@ -131,12 +128,12 @@ func TestAddManyMatchesSingleAdd(t *testing.T) {
 // TestAddManyCarriesAndResolvesEpic guards the `epic` field across the same
 // bulk-vs-single parity the --type field needed: `add --stdin -e <ref>` must
 // RESOLVE the reference exactly as single Add does (storing the raw ref would
-// file the task under a box that does not exist, visible only to lint), an
+// file the task under an epic that does not exist, visible only to lint), an
 // epic-less spec must stay epic-less, and an unknown epic must fail the whole
 // batch up front rather than being silently created.
 func TestAddManyCarriesAndResolvesEpic(t *testing.T) {
 	a := newApp()
-	box := mustEpic(t, a, "the travel box", EpicAddOpts{})
+	box := mustEpic(t, a, "the travel epic", EpicAddOpts{})
 
 	created, err := a.AddMany([]AddSpec{
 		// Deliberately a TITLE SUBSTRING, not the id: that is what makes this a
@@ -162,14 +159,14 @@ func TestAddManyCarriesAndResolvesEpic(t *testing.T) {
 		t.Errorf("persisted epic diverges from a read: got %q, want %q", got.Epic, box)
 	}
 	// An unknown epic fails the whole batch up front (exit 2), like single Add.
-	if _, err := a.AddMany([]AddSpec{{Title: "bad", AddOpts: AddOpts{Epic: "no-such-box"}}}, "--stdin"); core.ExitCode(err) != int(core.CodeValidation) {
+	if _, err := a.AddMany([]AddSpec{{Title: "bad", AddOpts: AddOpts{Epic: "no-such-epic"}}}, "--stdin"); core.ExitCode(err) != int(core.CodeValidation) {
 		t.Errorf("AddMany with an unknown epic should be a validation error, got %v", err)
 	}
 }
 
 func TestAddRejectsUnknownLaneAndEmptyTitle(t *testing.T) {
 	a := newApp()
-	if _, err := a.Add("x", AddOpts{Status: "ghost"}); core.ExitCode(err) != int(core.CodeValidation) {
+	if _, err := a.Add("x", AddOpts{Lane: "ghost"}); core.ExitCode(err) != int(core.CodeValidation) {
 		t.Errorf("unknown lane should be a validation error, got %v", err)
 	}
 	if _, err := a.Add("   ", AddOpts{}); core.ExitCode(err) != int(core.CodeValidation) {
@@ -177,12 +174,12 @@ func TestAddRejectsUnknownLaneAndEmptyTitle(t *testing.T) {
 	}
 }
 
-// TestAddAndRetitleFlattenTitle pins that a title's interior newline/control
+// TestAddAndSetTitleFlattenTitle pins that a title's interior newline/control
 // characters are flattened before they reach the body's "# " heading —
 // otherwise a title like "Fix bug\n## Injected" fabricates a second heading in
 // the body markdown. Regression for the title-injection audit (glyph #61
 // Flatten class).
-func TestAddAndRetitleFlattenTitle(t *testing.T) {
+func TestAddAndSetTitleFlattenTitle(t *testing.T) {
 	a := newApp()
 	tk, err := a.Add("Fix bug\n## Injected", AddOpts{})
 	if err != nil {
@@ -196,12 +193,12 @@ func TestAddAndRetitleFlattenTitle(t *testing.T) {
 	}
 
 	// retitle re-splices the title into the H1 heading, so it must flatten too.
-	rt, err := a.Retitle(tk.ID, "New\ntitle")
+	rt, err := edit(a, tk.ID, SetOpts{Title: ptr("New\ntitle")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rt.Title != "New title" {
-		t.Errorf("Retitle must flatten the title, got %q", rt.Title)
+		t.Errorf("set --title must flatten the title, got %q", rt.Title)
 	}
 	if body, _ := a.Store.LoadBody(tk.ID); body != "# New title\n" {
 		t.Errorf("retitle must keep a single H1 heading, got %q", body)
@@ -212,24 +209,24 @@ func TestAddAndRetitleFlattenTitle(t *testing.T) {
 // zombie that `done` no-ops on and `archive` skips forever.
 func TestAddStampsClosedWhenBornInDoneLane(t *testing.T) {
 	a := newApp()
-	tk, err := a.Add("born done", AddOpts{Status: "done"})
+	tk, err := a.Add("born done", AddOpts{Lane: "done"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if tk.Closed == nil {
 		t.Error("a task added directly into the done lane must stamp Closed, got nil")
 	}
-	open, _ := a.Add("open", AddOpts{Status: "ready"})
+	open, _ := a.Add("open", AddOpts{Lane: "ready"})
 	if open.Closed != nil {
 		t.Errorf("a task in a non-done lane must not stamp Closed, got %v", open.Closed)
 	}
 }
 
-// (a) the bulk path stamps Closed too, so `add --stdin -s done` doesn't leak the
+// (a) the bulk path stamps Closed too, so `add --stdin --lane done` doesn't leak the
 // same zombie the single path was fixed for.
 func TestAddManyStampsClosedInDoneLane(t *testing.T) {
 	a := newApp()
-	created, err := a.AddMany([]AddSpec{{Title: "bulk done", AddOpts: AddOpts{Status: "done"}}}, "--stdin")
+	created, err := a.AddMany([]AddSpec{{Title: "bulk done", AddOpts: AddOpts{Lane: "done"}}}, "--stdin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +246,7 @@ func TestAddRejectsDanglingDepAndEpic(t *testing.T) {
 		t.Errorf("add with a non-existent epic should be a validation error, got %v", err)
 	}
 	base, _ := a.Add("base", AddOpts{})
-	box := mustEpic(t, a, "a box", EpicAddOpts{})
+	box := mustEpic(t, a, "an epic", EpicAddOpts{})
 	if _, err := a.Add("member", AddOpts{Deps: []string{base.ID}, Epic: box}); err != nil {
 		t.Errorf("add with an existing dep/epic should succeed, got %v", err)
 	}
@@ -324,9 +321,11 @@ func TestAddDepAndRemoveDep(t *testing.T) {
 	if len(rt.Deps) != 0 {
 		t.Errorf("dep should be removed, got %v", rt.Deps)
 	}
-	// Removing a non-existent dep is a validation error (not a silent no-op).
-	if _, err := a.RemoveDep(tb.ID, ta.ID); core.ExitCode(err) != int(core.CodeValidation) {
-		t.Errorf("removing a non-dependency should be a validation error, got %v", err)
+	// Removing a dep the task does not hold is a no-op, the rule of every
+	// list `set` edits (t-h47w: `dep --rm` refused it while `label --rm` did
+	// not). TestRemovingADepNotHeldIsANoOp holds the stamp.
+	if again, err := a.RemoveDep(tb.ID, ta.ID); err != nil || len(again.Deps) != 0 {
+		t.Errorf("removing a dep not held should be a no-op, got %v", err)
 	}
 	if _, err := a.AddDep("t-9999", ta.ID); core.ExitCode(err) != int(core.CodeNotFound) {
 		t.Errorf("AddDep on unknown id should be NotFound, got %v", err)
@@ -352,7 +351,7 @@ func TestAddWithEstimate(t *testing.T) {
 func TestEstimateClampedOnRead(t *testing.T) {
 	a := newApp()
 	tk, _ := a.Add("x", AddOpts{})
-	if _, err := a.SetValue(tk.ID, ptr(9)); err != nil { // out of range
+	if _, err := edit(a, tk.ID, SetOpts{Value: ptr(9)}); err != nil { // out of range
 		t.Fatal(err)
 	}
 	got, _, err := a.Get(tk.ID)
@@ -377,10 +376,10 @@ func TestTitleLengthIsRefusedAtTheWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Retitle(tk.ID, long); core.ExitCode(err) != int(core.CodeValidation) {
+	if _, err := edit(a, tk.ID, SetOpts{Title: ptr(long)}); core.ExitCode(err) != int(core.CodeValidation) {
 		t.Errorf("retitle to an over-long title = %v, want exit 2", err)
 	}
-	if _, err := a.Retitle(tk.ID, strings.Repeat("字", core.MaxTitleLen)); err != nil {
+	if _, err := edit(a, tk.ID, SetOpts{Title: ptr(strings.Repeat("字", core.MaxTitleLen))}); err != nil {
 		t.Errorf("a title at the cap fits: %v", err)
 	}
 }

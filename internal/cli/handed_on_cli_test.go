@@ -20,8 +20,8 @@ func mintedBy(t *testing.T, args ...string) []string {
 	out := mustRun(t, append([]string{"--json"}, args...)...)
 	var envs []struct {
 		Repeat *struct {
-			Created *string `json:"created"`
-		} `json:"repeat"`
+			Created *string `json:"occurrence"`
+		} `json:"repeat_report"`
 	}
 	if err := json.Unmarshal([]byte(out), &envs); err != nil {
 		t.Fatalf("%v --json: %v\n%s", args, err, out)
@@ -41,11 +41,11 @@ func mintedBy(t *testing.T, args ...string) []string {
 func handedOn(t *testing.T, args ...string) (id string, present bool) {
 	t.Helper()
 	out := mustRun(t, append([]string{"--json", "show"}, args...)...)
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 {
+	var row map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &row); err != nil {
 		t.Fatalf("show %v --json: %v\n%s", args, err, out)
 	}
-	raw, ok := rows[0]["handed_on_to"]
+	raw, ok := row["handed_on_to"]
 	if !ok {
 		return "", false
 	}
@@ -77,7 +77,7 @@ func wantHandedOn(t *testing.T, want string, args ...string) {
 // A closed occurrence carries no rule, so `show` on it said nothing about the
 // series it belonged to nor where that series went (t-ss27). Every close path
 // leaves the pointer, in the human block and in the two JSON shapes that
-// carry body_text; the two --no-body shapes omit the key with body_text.
+// carry body; the two --no-body shapes omit the key with body.
 func TestShowNamesTheOccurrenceTheSeriesWasHandedOnTo(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -85,7 +85,7 @@ func TestShowNamesTheOccurrenceTheSeriesWasHandedOnTo(t *testing.T) {
 	}{
 		{"done", func(id string) []string { return []string{"done", id} }},
 		{"move to done", func(id string) []string { return []string{"move", id, "done"} }},
-		{"set -s done", func(id string) []string { return []string{"set", id, "-s", "done"} }},
+		{"set --lane done", func(id string) []string { return []string{"set", id, "--lane", "done"} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			initStore(t)
@@ -93,17 +93,17 @@ func TestShowNamesTheOccurrenceTheSeriesWasHandedOnTo(t *testing.T) {
 			next := mintedBy(t, c.close(pred)...)[0]
 
 			out := mustRun(t, "--json", "show", pred)
-			var rows []struct {
+			var row struct {
 				HandedOnTo *struct {
 					ID     string `json:"id"`
 					Title  string `json:"title"`
-					Status string `json:"status"`
+					Status string `json:"lane"`
 				} `json:"handed_on_to"`
 			}
-			if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 {
+			if err := json.Unmarshal([]byte(out), &row); err != nil {
 				t.Fatalf("show --json: %v\n%s", err, out)
 			}
-			got := rows[0].HandedOnTo
+			got := row.HandedOnTo
 			if got == nil || got.ID != next || got.Title != "水やり" || got.Status != "inbox" {
 				t.Fatalf("handed_on_to = %+v, want {%s 水やり inbox}:\n%s", got, next, out)
 			}
@@ -120,7 +120,7 @@ func TestShowNamesTheOccurrenceTheSeriesWasHandedOnTo(t *testing.T) {
 
 			for _, lean := range [][]string{{pred, "--no-body"}, {pred, "--no-body", "--backlinks"}} {
 				if _, present := handedOn(t, lean...); present {
-					t.Errorf("show %v --json carries handed_on_to; --no-body omits it with body_text", lean)
+					t.Errorf("show %v --json carries handed_on_to; --no-body omits it with body", lean)
 				}
 			}
 			if human := mustRun(t, "show", pred, "--no-body"); strings.Contains(human, "handed on to") {
@@ -144,7 +144,7 @@ func TestShowHandedOnToIsConfirmedByTheBodyNotTheInstant(t *testing.T) {
 		close func(ids ...string) []string
 	}{
 		{"done", func(ids ...string) []string { return append([]string{"done"}, ids...) }},
-		{"set -s done", func(ids ...string) []string { return append(append([]string{"set"}, ids...), "-s", "done") }},
+		{"set --lane done", func(ids ...string) []string { return append(append([]string{"set"}, ids...), "--lane", "done") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			initStore(t)

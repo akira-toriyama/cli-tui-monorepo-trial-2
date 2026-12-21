@@ -87,17 +87,17 @@ func TestEditBodyEmptyIsExit2(t *testing.T) {
 }
 
 // TestEditBodyRoutesToEpic: membership routes `edit --body` exactly as it does
-// `note` — an epic ref replaces the BOX's body and the epic envelope comes back.
+// `note` — an epic ref replaces the EPIC's body and the epic envelope comes back.
 func TestEditBodyRoutesToEpic(t *testing.T) {
 	initStore(t)
-	eid := addEpic(t, "a box")
+	eid := addEpic(t, "an epic")
 
-	out, code := runIn(t, "# box plan\n", "--json", "edit", eid, "--body", "-")
+	out, code := runIn(t, "# epic plan\n", "--json", "edit", eid, "--body", "-")
 	if code != 0 {
 		t.Fatalf("edit epic --body exit = %d:\n%s", code, out)
 	}
-	if got := readBody(t, eid); got != "# box plan\n" {
-		t.Errorf("epic body = %q, want %q", got, "# box plan\n")
+	if got := readBody(t, eid); got != "# epic plan\n" {
+		t.Errorf("epic body = %q, want %q", got, "# epic plan\n")
 	}
 	env := parseEnvelope(t, out)
 	after, _ := env["after"].(map[string]any)
@@ -124,37 +124,24 @@ func TestEditBodyUnknownIds(t *testing.T) {
 func TestEditExpectUpdatedNeedsBody(t *testing.T) {
 	initStore(t)
 	id := addTask(t, "guarded")
-	out, code := run(t, "edit", id, "--expect-updated", "2026-08-10T00:00:00Z")
-	if code != int(core.CodeValidation) {
-		t.Errorf("edit --expect-updated without --body want exit 2, got %d:\n%s", code, out)
-	}
-}
-
-// TestEditBodyStaleReadGuard: --expect-updated rides the replacement write and
-// warns via stale_read when the entity moved since the caller's read.
-func TestEditBodyStaleReadGuard(t *testing.T) {
-	initStore(t)
-	id := addTask(t, "raced")
-	out, code := run(t, "--json", "edit", id, "--body", "v2", "--expect-updated", "2000-01-01T00:00:00Z")
-	if code != 0 {
-		t.Fatalf("guarded edit --body exit = %d:\n%s", code, out)
-	}
-	env := parseEnvelope(t, out)
-	if _, ok := env["stale_read"]; !ok {
-		t.Errorf("a mismatched --expect-updated must surface stale_read:\n%s", out)
+	for _, stamp := range []string{"2026-08-10T00:00:00Z", ""} {
+		out, code := run(t, "edit", id, "--expect-updated", stamp)
+		if code != int(core.CodeValidation) {
+			t.Errorf("edit --expect-updated %q without --body want exit 2, got %d:\n%s", stamp, code, out)
+		}
 	}
 }
 
 // TestEditBodyUnchangedIsANoOp covers t-3zyn: writing back the stored body (an
 // unchanged $EDITOR buffer, here with the extra trailing newline an editor
-// adds) writes nothing. The envelope reports it the way a no-op `label` /
-// `repo --add` does — changed [] and `updated` unmoved — and omits
+// adds) writes nothing. The envelope reports it the way a no-op `set
+// --add-label` does — changed [] and `updated` unmoved — and omits
 // replaced_bytes, which counts bytes actually written; the human line names it.
 func TestEditBodyUnchangedIsANoOp(t *testing.T) {
 	initStore(t)
 	tid := addTask(t, "same task")
 	ageTaskDays(t, tid, 3)
-	eid := addEpic(t, "same box")
+	eid := addEpic(t, "same epic")
 	for _, id := range []string{tid, eid} {
 		seeded := readBody(t, id)
 		out, code := runIn(t, seeded+"\n\n", "--json", "edit", id, "--body", "-")

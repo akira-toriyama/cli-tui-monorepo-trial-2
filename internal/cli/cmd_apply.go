@@ -11,18 +11,21 @@ import (
 
 func newApplyCmd() *cobra.Command {
 	var (
-		bodyFile string
-		ref      string
+		textFile string
+		source   string
 		on       string
 		openLane string
 		dryRun   bool
 	)
 	cmd := &cobra.Command{
-		Use:   "apply --on <open|merge> [--ref <src>] [--body-file <path>] [--dry-run]",
-		Short: "Apply SetStatus-task directives parsed from PR/commit text",
-		Long: "Parse `SetStatus-task: <body-link> [<lane>]` directives from a blob of text\n" +
-			"(a PR body or commit message, via --body-file or stdin) and apply them to the\n" +
+		Use:   "apply --on <open|merge> [--source <src>] [--text-file <path>] [--dry-run]",
+		Short: "Apply SetLane-task directives parsed from PR/commit text",
+		Long: "Parse `SetLane-task: <body-link> [<lane>]` directives from a blob of text\n" +
+			"(a PR body or commit message, via --text-file or stdin) and apply them to the\n" +
 			"store. CI/VCS-agnostic: any GitHub specifics stay in the calling workflow.\n\n" +
+			"<body-link> names the task: its bare id (`t-k3m9p`), or a path or URL that\n" +
+			"contains `/bodies/<id>.md` (`.furrow/bodies/t-k3m9p.md`, or that file's URL\n" +
+			"on the forge).\n\n" +
 			"A directive's lane is the MERGE TARGET: where the task should be once the PR\n" +
 			"lands. Omit it to only annotate the body.\n\n" +
 			"  --on merge  moves the task to the target, except that a task in a terminal\n" +
@@ -36,34 +39,49 @@ func newApplyCmd() *cobra.Command {
 			"              PR that is not the task's work, and the task stays. A terminal\n" +
 			"              task is never nudged, and the target itself never applies at\n" +
 			"              open, so `done` closes a task only at merge.\n\n" +
-			"A task that stays is annotated like any other (given --ref), and its outcome\n" +
-			"names why in `kept` (task-terminal | target-before-open-lane | target-parked),\n" +
+			"A task that stays is annotated like any other (given --source), and its outcome\n" +
+			"names why in `kept_reason` (task-terminal | target-before-open-lane |\n" +
+			"target-parked),\n" +
 			"with a `note:` line on stderr outside --json. A kept directive is an expected\n" +
 			"state, not a failure: exit 0.\n\n" +
-			"Validation is non-blocking: an unknown id or lane is reported per-directive (and\n" +
-			"sets a non-zero exit) while the valid directives still apply. --json prints the\n" +
-			"full per-directive report to stdout.\n\n" +
+			"A line is a directive attempt when its first word starts with `Set`,\n" +
+			"contains `-task` and is followed by a colon (`-`, `*` and `>` markers\n" +
+			"before it, and letter case, are ignored). Only `SetLane-task:` naming a\n" +
+			"task is a directive. Any other such line — `SetLanes-task:`, a blank\n" +
+			"before the colon, no task named — is a failed directive: kind validation,\n" +
+			"no `id`, the line quoted in `message`. Every other line is prose and is\n" +
+			"never read, so a keyword misspelt out of that shape (no colon, no\n" +
+			"`-task`) is still silent: --dry-run shows what was read.\n\n" +
+			"Validation is non-blocking: a failed directive (an unknown id or lane, a\n" +
+			"line that is not a directive) is reported in its own outcome while the\n" +
+			"valid directives still apply. A run with a failed directive exits\n" +
+			"1 with kind apply-failed, whatever the reasons were; each outcome keeps its\n" +
+			"own reason, spelled as a failed command spells it: `kind` to branch on,\n" +
+			"`message`, and `exit`, the code that error is on its own. --json prints the\n" +
+			"full per-directive report to stdout. Any other non-zero exit is an apply\n" +
+			"that did not get to report.\n\n" +
 			"--dry-run runs the apply itself with its writes absorbed and reports what\n" +
 			"each directive WOULD do (`would move → <lane>`, `would be kept in <lane>`,\n" +
 			"`would annotate`, `no change`, `error`) — the local gate before\n" +
 			"`gh pr create`, where the CI apply is non-blocking and a bad footer would\n" +
 			"otherwise surface only after the merge left the lane untouched. A refusal\n" +
-			"of a directive's move (session-busy, a refused close, a board that needs\n" +
-			"`furrow upgrade`) is `action: \"error\"` with `error` and `code`, and the\n" +
+			"of a directive's move (a refused close, a board that needs\n" +
+			"`furrow upgrade`) is `action: \"error\"` with `kind`, `message` and `exit`, and the\n" +
 			"exit code is the real apply's; a refusal of the annotation aborts the run\n" +
 			"with that error, in the dry run as in the apply. The JSON report is the\n" +
 			"same shape plus `dry_run: true`, except that a close reports\n" +
-			"`will_repeat` / `will_complete` in place of `repeat` (the occurrence id a\n" +
+			"`will_repeat` / `will_complete` in place of `repeat_report` (the occurrence id a\n" +
 			"dry run draws is not the one the apply will draw). The verdict is as of\n" +
-			"the dry run: `session-busy`, and whether a bounded rule repeats or\n" +
-			"completes, can change before the apply.",
-		Args: cobra.NoArgs,
+			"the dry run: whether a bounded rule repeats or completes can change\n" +
+			"before the apply.",
+		Example: "  furrow apply --on merge --dry-run --text-file pr.md   # what the footer in pr.md would do; writes nothing",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := app.ApplyMode(on)
 			if mode != app.OnOpen && mode != app.OnMerge {
 				return core.Validationf("", "--on must be open|merge, got %q", on)
 			}
-			text, err := readBodyText(cmd, bodyFile)
+			text, err := readBodyText(cmd, textFile)
 			if err != nil {
 				return err
 			}
@@ -73,9 +91,9 @@ func newApplyCmd() *cobra.Command {
 			}
 			var res app.ApplyResult
 			if dryRun {
-				res, err = a.PreviewDirectives(text, ref, mode, openLane)
+				res, err = a.PreviewDirectives(text, source, mode, openLane)
 			} else {
-				res, err = a.ApplyDirectives(text, ref, mode, openLane)
+				res, err = a.ApplyDirectives(text, source, mode, openLane)
 			}
 			if err != nil {
 				return err
@@ -84,17 +102,23 @@ func newApplyCmd() *cobra.Command {
 				openLane = app.DefaultOpenLane
 			}
 			printApplyResult(a, res, openLane)
-			if code := res.WorstCode(); code != int(core.CodeOK) {
+			if res.WorstCode() != int(core.CodeOK) {
 				// Non-blocking by contract: stdout already carries the full report.
-				// sync-task-status.yml tells this exit from a report-less failure
+				// sync-task-lane.yml tells this exit from a report-less failure
 				// by that report, and comments and warns on a job it keeps green.
-				return &core.Error{Code: core.Code(code), Kind: core.KindForCode(core.Code(code)), Msg: applyErrorSummary(res)}
+				// One exit and one kind whatever the reasons were: a missing id
+				// was exit 1 and an unknown lane exit 2, so a mixed footer took
+				// the worse number and read as bad usage of apply itself.
+				return &core.Error{Code: core.CodeUnhealthy, Kind: core.KindApplyFailed, Msg: applyErrorSummary(res)}
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&bodyFile, "body-file", "", "file holding the PR/commit text (default, or '-': read stdin)")
-	cmd.Flags().StringVar(&ref, "ref", "", "source reference recorded in the task body, e.g. furrow#42")
+	// Not --body-file and --ref: those name a task's body file and a task's
+	// ref on add / edit (t-dv7h). Here the file is the text read for
+	// directives, and the label says where that text came from.
+	cmd.Flags().StringVar(&textFile, "text-file", "", "file holding the PR/commit text (default, or '-': read stdin)")
+	cmd.Flags().StringVar(&source, "source", "", "where the text came from, recorded in the task body, e.g. furrow#42")
 	cmd.Flags().StringVar(&on, "on", "", "event being applied: open|merge (required)")
 	cmd.Flags().StringVar(&openLane, "open-lane", app.DefaultOpenLane, "lane a task is nudged to on --on open")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate and report what each directive would do; write nothing")
@@ -102,17 +126,17 @@ func newApplyCmd() *cobra.Command {
 	return cmd
 }
 
-// readBodyText returns the directive text from --body-file, or stdin when the
-// flag is empty or "-" (the `-`=stdin convention every --body-file shares).
+// readBodyText returns the directive text from --text-file, or stdin when the
+// flag is empty or "-" (the `-`=stdin convention every file flag shares).
 func readBodyText(cmd *cobra.Command, path string) (string, error) {
 	if path != "" && path != "-" {
 		// Not readBodyFile: that one refuses a file with no text, because add
 		// and edit were promised a body. This text is a PR description, and an
 		// empty one names no directive — the empty report stdin already gets.
 		// From v10.0.0 the shared reader brought that refusal here, where
-		// sync-task-status.yml turns it into a red job for a PR that has no
+		// sync-task-lane.yml turns it into a red job for a PR that has no
 		// description (t-264j).
-		return readFileArg(path)
+		return readFileArg("--text-file", path)
 	}
 	b, err := io.ReadAll(cmd.InOrStdin())
 	if err != nil {
@@ -130,7 +154,7 @@ func printApplyResult(a *app.App, res app.ApplyResult, openLane string) {
 		return
 	}
 	if len(res.Outcomes) == 0 {
-		fmt.Fprintln(out, "no SetStatus-task directives found")
+		fmt.Fprintln(out, "no SetLane-task directives found")
 		return
 	}
 	moved, annotated, kept := "moved", "annotated", "kept in"
@@ -171,6 +195,12 @@ func printApplyResult(a *app.App, res app.ApplyResult, openLane string) {
 		case "annotated":
 			fmt.Fprintf(out, "%s  %s\n", o.ID, annotated)
 		case "error":
+			// A line that is not a directive names no task: its message
+			// quotes the line, and there is no id to lead with.
+			if o.ID == "" {
+				fmt.Fprintf(out, "error: %s\n", o.Error)
+				continue
+			}
 			fmt.Fprintf(out, "%s  error: %s\n", o.ID, o.Error)
 		default: // skipped
 			fmt.Fprintf(out, "%s  no change\n", o.ID)
@@ -202,5 +232,6 @@ func applyErrorSummary(res app.ApplyResult) string {
 			n++
 		}
 	}
-	return fmt.Sprintf("%d of %d SetStatus-task directive(s) failed", n, len(res.Outcomes))
+	// "footer line", not "directive": a row can be a line that is not one.
+	return fmt.Sprintf("%d of %d footer line(s) failed", n, len(res.Outcomes))
 }

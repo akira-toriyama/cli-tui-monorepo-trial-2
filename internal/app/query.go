@@ -15,29 +15,29 @@ import (
 
 // qualifierVocab is the set of field qualifiers `-q` understands (the
 // candidates offered on an unknown field): the enum/text fields, the ordinals,
-// the five dates (four system stamps + the promised `due`), the direct-edge
+// the four dates (three system stamps + the promised `due`), the direct-edge
 // graph qualifiers, and their transitive twins (descendant-of/ancestor-of —
 // the deps DAG walked to a fixpoint; the v5 parent hierarchy they were first
 // sketched against is gone, and epic membership is the epic: qualifier).
 var qualifierVocab = []string{
-	"status", "lane", "epic", "anchor", "label", "repo", "id", "title", "body",
+	"lane", "epic", "follows", "label", "repo", "assignee-repo", "claim", "id", "title", "body",
 	"value", "effort", "priority", "roi",
-	"created", "updated", "closed", "reviewed", "due",
+	"created", "updated", "closed", "due",
 	"depends-on", "blocks", "descendant-of", "ancestor-of",
 }
 
 // presenceVocab is the field set has:/no: accept.
 var presenceVocab = []string{
-	"label", "repo", "epic", "value", "effort", "deps", "refs", "checklist", "closed", "reviewed", "body", "due", "repeat", "anchor",
+	"label", "repo", "assignee-repo", "claim", "epic", "value", "effort", "deps", "refs", "checklist", "closed", "body", "due", "repeat", "follows",
 }
 
 // stateVocab is the is: flag set.
-var stateVocab = []string{"actionable", "blocked", "stale", "open", "closed", "draft", "unfiled", "unlaned", "overdue"}
+var stateVocab = []string{"actionable", "blocked", "stale", "open", "closed", "draft", "unfiled", "unlaned", "overdue", "delegated"}
 
-// isDateField reports whether f is one of the date qualifiers — the four system
+// isDateField reports whether f is one of the date qualifiers — the three system
 // timestamps plus `due`, the one date a human sets rather than furrow stamping.
 func isDateField(f string) bool {
-	return f == "created" || f == "updated" || f == "closed" || f == "reviewed" || f == "due"
+	return f == "created" || f == "updated" || f == "closed" || f == "due"
 }
 
 // taskPred is a compiled `-q` predicate over one task. Evaluation may load a
@@ -88,9 +88,9 @@ func (a *App) queryPred(raw string, idx *core.Index, r queryRead) (taskPred, err
 // index and what the read said about it (queryRead), the compile-time instant
 // (ONE Clock read per query, so every relative date and staleness test in a
 // pass agrees), and lazily-built derived state — the done set, the body
-// cache, the box list, the dep-target set. Each is built on first use and only
+// cache, the epic list, the dep-target set. Each is built on first use and only
 // by a term that needs it, so a query with no body term never pays for a body
-// read and one with no ref never loads the boxes.
+// read and one with no ref never loads the epics.
 type queryCompiler struct {
 	app         *App
 	idx         *core.Index
@@ -132,7 +132,7 @@ func (c *queryCompiler) body(t *core.Task) string {
 	return b
 }
 
-// epicList loads the board's boxes once per query — only a term that resolves
+// epicList loads the board's epics once per query — only a term that resolves
 // an epic ref (epic:/anchor:) pays for the read.
 func (c *queryCompiler) epicList() ([]core.Epic, error) {
 	if !c.epicsLoaded {
@@ -168,9 +168,9 @@ func (c *queryCompiler) depTargets() map[string]bool {
 // points at names something real to this read, the pointer itself, and the
 // match set is non-empty by construction, so accepting it can never be a
 // silent 0 rows. That keeps reachable the repairs the resolver alone would
-// refuse — `set -q epic:<removed box> -e <new>` after `epic rm`, `set -q
-// anchor:<removed box> --clear-anchor`, `ls -q depends-on:<retired dep>` —
-// and lets an --archived read name a box only the archive still carries.
+// refuse — `set -q epic:<removed epic> -e <new>` after `epic rm`, `set -q
+// follows:<removed epic> --clear-follows`, `ls -q depends-on:<retired dep>` —
+// and lets an --archived read name an epic only the archive still carries.
 func carries(idx *core.Index, field, literal string) bool {
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
@@ -179,8 +179,8 @@ func carries(idx *core.Index, field, literal string) bool {
 			if t.Epic == literal {
 				return true
 			}
-		case "anchor":
-			if t.Anchor == literal {
+		case "follows":
+			if t.Follows == literal {
 				return true
 			}
 		default:
@@ -200,7 +200,7 @@ func carriers(idx *core.Index, field, literal string) int {
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
 		switch {
-		case field == "epic" && t.Epic == literal, field == "anchor" && t.Anchor == literal:
+		case field == "epic" && t.Epic == literal, field == "follows" && t.Follows == literal:
 			n++
 		}
 	}
@@ -218,29 +218,29 @@ func epicNotFound(ref string, epics []core.Epic) *core.Error {
 	return &core.Error{Code: core.CodeValidation, Kind: core.KindEpicNotFound, Msg: fmt.Sprintf("unknown epic %q", ref), Candidates: ids}
 }
 
-// resolveEpicRef binds one epic ref against the boxes and the pointers the
+// resolveEpicRef binds one epic ref against the epics and the pointers the
 // snapshot carries. Unquoted, it is the SAME resolution -e uses (resolveEpicIn:
 // exact id, else unique id prefix, else unique case-folded title substring),
 // so `-q epic:X` cannot disagree with `-e X`; quoted, it is exact only — the
 // id, else the pointer itself, else the whole title (case-folded, as
 // title:'…' is whole-field) — which is how a pointer named in candidates is
-// selected, even one that spells a box's whole title (the box has its id).
+// selected, even one that spells an epic's whole title (the epic has its id).
 // Beyond -e: a pointer the snapshot (or a union read's other snapshot) carries
-// in the field but no box answers to resolves as that literal — the carriers,
+// in the field but no epic answers to resolves as that literal — the carriers,
 // non-empty by construction, which keeps `set -q epic:<gone> -e <new>` and
-// `set -q anchor:<gone> --clear-anchor` reachable after `epic rm`; and past an
-// exact id, a carried pointer beside a box the resolver found by prefix or
+// `set -q follows:<gone> --clear-follows` reachable after `epic rm`; and past an
+// exact id, a carried pointer beside an epic the resolver found by prefix or
 // title is TWO targets, so it is epic-ambiguous with both as candidates —
-// each order of preference was measured wrong (a live box whose title
-// mentioned a removed box's id shadowed its carriers; a corrupt pointer
-// holding a box's title hid that box's members from epic: while -e listed
+// each order of preference was measured wrong (a live epic whose title
+// mentioned a removed epic's id shadowed its carriers; a corrupt pointer
+// holding an epic's title hid that epic's members from epic: while -e listed
 // them). A miss says where else the pointer lives (the other store's tasks),
 // with the read that sees it: this read does not resolve there.
 func (c *queryCompiler) resolveEpicRef(field string, v query.Value, epics []core.Epic) (string, *core.Error) {
 	lit := v.Text
 	for i := range epics {
 		if epics[i].ID == lit {
-			// An exact box id: the one target a carried copy of it also names.
+			// An exact epic id: the one target a carried copy of it also names.
 			return lit, nil
 		}
 	}
@@ -261,10 +261,10 @@ func (c *queryCompiler) resolveEpicRef(field string, v query.Value, epics []core
 	// carry it (both snapshots in a union read), lint's name for the dangling
 	// pointer where lint looks (the live board's own carriers), and how the
 	// carriers are selected — the quoted spelling, unless the pointer is also
-	// a box's whole title (then quoting is the same two targets again: name
-	// the box by id, and the carriers by what names them) or only the other
+	// an epic's whole title (then quoting is the same two targets again: name
+	// the epic by id, and the carriers by what names them) or only the other
 	// store's tasks carry it (then the read that lists them).
-	pointer := fmt.Sprintf("%d task(s) carry it as a pointer (no live box answers to it", total)
+	pointer := fmt.Sprintf("%d task(s) carry it as a pointer (no live epic answers to it", total)
 	if !c.archived && here > 0 {
 		pointer += fmt.Sprintf(" — lint's %s-missing", field)
 	}
@@ -286,13 +286,13 @@ func (c *queryCompiler) resolveEpicRef(field string, v query.Value, epics []core
 	}
 	if v.Quoted {
 		// Exact only, in the order a reader can always spell: the pointer
-		// itself (a box is still nameable by its id), else the whole title —
+		// itself (an epic is still nameable by its id), else the whole title —
 		// and a pointer that IS a whole title is the two targets again.
 		switch {
 		case carried && len(byTitle) > 0:
 			return "", &core.Error{
 				Code: core.CodeValidation, Kind: core.KindEpicAmbiguous,
-				Msg:        fmt.Sprintf("epic %q is ambiguous: %s, and it is also the whole title of box %s — name the box by id; %s", lit, pointer, strings.Join(byTitle, ", "), carriersBy),
+				Msg:        fmt.Sprintf("epic %q is ambiguous: %s, and it is also the whole title of epic %s — name the epic by id; %s", lit, pointer, strings.Join(byTitle, ", "), carriersBy),
 				Candidates: append([]string{lit}, byTitle...),
 			}
 		case carried:
@@ -321,12 +321,12 @@ func (c *queryCompiler) resolveEpicRef(field string, v query.Value, epics []core
 	case hit != "":
 		return "", &core.Error{
 			Code: core.CodeValidation, Kind: core.KindEpicAmbiguous,
-			Msg:        fmt.Sprintf("epic %q is ambiguous: %s, and it also names box %s — name the box by id; %s", lit, pointer, hit, carriersBy),
+			Msg:        fmt.Sprintf("epic %q is ambiguous: %s, and it also names epic %s — name the epic by id; %s", lit, pointer, hit, carriersBy),
 			Candidates: []string{lit, hit},
 		}
 	case carried && rerr.Kind == core.KindEpicAmbiguous:
 		rerr.Candidates = append([]string{lit}, rerr.Candidates...)
-		rerr.Msg = fmt.Sprintf("epic %q is ambiguous: %s, and it also matches boxes %s — name a box by id; %s", lit, pointer, strings.Join(rerr.Candidates[1:], ", "), carriersBy)
+		rerr.Msg = fmt.Sprintf("epic %q is ambiguous: %s, and it also matches epics %s — name an epic by id; %s", lit, pointer, strings.Join(rerr.Candidates[1:], ", "), carriersBy)
 		return "", rerr
 	case carried:
 		return lit, nil
@@ -353,7 +353,7 @@ func (c *queryCompiler) hintOtherCarriers(field, lit string, rerr *core.Error) *
 // resolveEpicRefs binds an OR-set of epic refs (resolveEpicRef each), stamping
 // a fault with the term's position like every other binder fault; a miss
 // carries the ref in details.missing. The exact-id-only, silent-on-a-miss
-// form this replaces answered `anchor:会場` (a unique title substring the
+// form this replaces answered `follows:会場` (a unique title substring the
 // sibling flags resolve) with 0 rows at exit 0, which a drill session read as
 // "nothing is anchored" and started re-pointing 80 dues by hand (t-5mcm). A
 // dangling pointer on a SHARD stays lint's to report (epic-missing,
@@ -373,13 +373,13 @@ func (c *queryCompiler) resolveEpicRefs(term query.Term) ([]string, error) {
 		extra := map[string]any{"ref": v.Text}
 		if ce.Kind == core.KindEpicNotFound {
 			extra["missing"] = []string{v.Text}
-			if term.Field == "anchor" {
-				// The likeliest slip, the one `set --anchor` catches too: the
-				// value is the box's DAY, but the pointer names the box. The
+			if term.Field == "follows" {
+				// The likeliest slip, the one `set --follows` catches too: the
+				// value is the epic's DAY, but the pointer names the epic. The
 				// kind and the candidates stay — a consumer branching on
 				// epic-not-found still lands here.
 				if _, perr := core.ParseAnchor(v.Text); perr == nil {
-					ce.Msg += fmt.Sprintf(" — anchor: names the BOX whose day the due follows, not the day itself: `due:%s` selects by date, and the day lives on the box (`furrow epic set <epic> --anchor %s`)", v.Text, v.Text)
+					ce.Msg += fmt.Sprintf(" — follows: names the EPIC whose day the due follows, not the day itself: `due:%s` selects by date, and the day lives on the epic (`furrow epic set <epic> --anchor %s`)", v.Text, v.Text)
 				}
 			}
 		}
@@ -407,9 +407,9 @@ func refIDs(refs []taskRef) []string {
 // snapshot, an id this snapshot's tasks carry as a dep (depTargets: an edge
 // is a fact of the snapshot even when its far end retired), or, in a union
 // read, a task or dep of the other snapshot (wider). Anything else is exit 2
-// validation with the misses in details.missing — the contract `furrow dep`
-// holds its <dep> arguments to (a dependency that "does not exist" is exit 2,
-// nothing written) and the one `show`/`dep --list` hold an archived id to
+// validation with the misses in details.missing — the contract `set
+// --add-dep` holds its arguments to (a dependency that "does not exist" is
+// exit 2, nothing written) and the one `show` holds an archived id to
 // under a live read — and the message says where else the id lives, with
 // the read that sees it: the other store holds it (details.archived or
 // details.live) or only the other store's tasks carry it
@@ -712,21 +712,26 @@ func (c *queryCompiler) compileTerm(term query.Term) (func(*core.Task) bool, err
 			case "draft":
 				return len(t.Repos) == 0
 			case "unfiled":
-				// No box. The lint-error state, queryable so a backfill sweep is one
+				// No epic. The lint-error state, queryable so a backfill sweep is one
 				// read rather than a diff of two lists.
 				return t.Epic == ""
 			case "unlaned":
-				// lint's unknown-lane through the same predicate. status:<lane>
+				// lint's unknown-lane through the same predicate. lane:<lane>
 				// refuses a lane outside the vocabulary, so this is the only term
 				// that can name these tasks.
-				return core.Unlaned(t.Status, a.Cfg.Lanes)
+				return core.Unlaned(t.Lane, a.Cfg.Lanes)
 			case "overdue":
 				// The promised instant has passed — lint's due-overdue as a filter,
 				// through the same predicate, so a query can never disagree with the
-				// error. Lane exclusions are deliberately NOT applied: `-q` filters what
-				// the caller asked for (`is:overdue -s icebox` is a legitimate audit),
+				// finding. Lane exclusions are deliberately NOT applied: `-q` filters what
+				// the caller asked for (`is:overdue --lane icebox` is a legitimate audit),
 				// and the lint rule is where the "which lanes nag" policy lives.
 				return core.DueStateOf(t, c.now, a.loc()) == core.DueOverdue
+			case "delegated":
+				// Worked by a repo it does not belong to (Task.Delegated). An
+				// assignee that is one of the task's own repos is a narrowing,
+				// not a delegation: has:assignee-repo is the wider question.
+				return t.Delegated()
 			}
 			return false
 		}), nil
@@ -756,19 +761,25 @@ func (c *queryCompiler) compileTerm(term query.Term) (func(*core.Task) bool, err
 				return len(t.Checklist) > 0
 			case "closed":
 				return t.Closed != nil
-			case "reviewed":
-				return t.Reviewed != nil
 			case "due":
 				return t.Due != nil
 			case "repeat":
 				// The live occurrence of a series is the only task that carries
 				// the rule, so has:repeat is "the recurring work on this board".
 				return t.Repeat != ""
-			case "anchor":
-				// The dues that follow a box's day — the reschedule's moving
-				// side; `has:due no:anchor` is the other side, the dates the
+			case "follows":
+				// The dues that follow an epic's day — the reschedule's moving
+				// side; `has:due no:follows` is the other side, the dates the
 				// other side or the calendar fixed.
-				return t.Anchor != ""
+				return t.Follows != ""
+			case "assignee-repo":
+				// A named worker, delegated or not (is:delegated is the
+				// narrower one: an assignee outside the task's own repos).
+				return t.AssigneeRepo != ""
+			case "claim":
+				// Held NOW: the index was settled when it was loaded, so a
+				// claim that ran out, or one on a closed task, is not here.
+				return t.Claim != nil
 			case "body":
 				// Non-whitespace body content. Note `add` seeds every body with
 				// a heading, so no:body means a body someone deliberately
@@ -803,22 +814,22 @@ func (c *queryCompiler) compileQualifier(term query.Term, neg func(func(*core.Ta
 	ordinal := f == "value" || f == "effort" || f == "priority" || f == "roi"
 	if term.Op != query.Eq && !ordinal && !isDateField(f) {
 		return nil, termErr(
-			unknownQueryErr(core.KindQueryType, "field "+strconv.Quote(f)+" takes an equality value, not a comparison/range (only value/effort/priority/roi and created/updated/closed/reviewed/due are ordered)", nil),
+			unknownQueryErr(core.KindQueryType, "field "+strconv.Quote(f)+" takes an equality value, not a comparison/range (only value/effort/priority/roi and created/updated/closed/due are ordered)", nil),
 			term, map[string]any{"allowed_operators": []string{"="}})
 	}
 
 	switch f {
-	case "status", "lane":
+	case "lane":
 		for _, v := range term.Values {
 			if !a.Cfg.IsLane(v.Text) {
 				return nil, stampTerm(a.unknownLaneErr("", v.Text), term, nil)
 			}
 		}
 		vals := valTexts(term.Values)
-		return neg(func(t *core.Task) bool { return slices.Contains(vals, t.Status) }), nil
+		return neg(func(t *core.Task) bool { return slices.Contains(vals, t.Lane) }), nil
 
 	case "epic":
-		// A box's members. The ref resolves as -e does (resolveEpicRefs);
+		// An epic's members. The ref resolves as -e does (resolveEpicRefs);
 		// membership is then an exact-id test.
 		vals, err := c.resolveEpicRefs(term)
 		if err != nil {
@@ -826,18 +837,18 @@ func (c *queryCompiler) compileQualifier(term query.Term, neg func(func(*core.Ta
 		}
 		return neg(func(t *core.Task) bool { return slices.Contains(vals, t.Epic) }), nil
 
-	case "anchor":
-		// The tasks whose due follows a box's day. The ref resolves as -e does
-		// (resolveEpicRefs) — NOT as `set --anchor` does: that write also
-		// demands the box carry a day, because a due cannot follow a day never
-		// declared; a read must still list the followers of a box whose day
-		// was cleared, which is exactly the `set -q 'anchor:<epic>'
-		// --clear-anchor` the clear's own stderr note prescribes.
+	case "follows":
+		// The tasks whose due follows an epic's day. The ref resolves as -e does
+		// (resolveEpicRefs) — NOT as `set --follows` does: that write also
+		// demands the epic carry a day, because a due cannot follow a day never
+		// declared; a read must still list the followers of an epic whose day
+		// was cleared, which is exactly the `set -q 'follows:<epic>'
+		// --clear-follows` the clear's own stderr note prescribes.
 		vals, err := c.resolveEpicRefs(term)
 		if err != nil {
 			return nil, err
 		}
-		return neg(func(t *core.Task) bool { return slices.Contains(vals, t.Anchor) }), nil
+		return neg(func(t *core.Task) bool { return slices.Contains(vals, t.Follows) }), nil
 
 	case "label":
 		// A value containing `*` is a wildcard (the v2 token reserved since v1):
@@ -876,6 +887,29 @@ func (c *queryCompiler) compileQualifier(term query.Term, neg func(func(*core.Ta
 		}
 		return neg(func(t *core.Task) bool { return anyRepoMatch(t.Repos, resolved) }), nil
 
+	case "claim":
+		// The tasks a name holds now. The name is compared as written — furrow
+		// reads nothing into it, so there is no folding and no short form.
+		vals := valTexts(term.Values)
+		return neg(func(t *core.Task) bool { return t.Claim != nil && slices.Contains(vals, t.Claim.By) }), nil
+
+	case "assignee-repo":
+		// The repo that works the task, resolved exactly as repo: is (and so
+		// as -r and --assignee-repo are): a short name must name one known
+		// repo, and the universe holds every assignee a task carries.
+		universe := repoUniverse(c.idx, a.BoardRepos)
+		resolved := make([]string, 0, len(term.Values))
+		for _, v := range term.Values {
+			r, err := resolveRepoIn(v.Text, "", universe)
+			if err != nil {
+				return nil, stampTerm(err, term, nil)
+			}
+			resolved = append(resolved, r)
+		}
+		return neg(func(t *core.Task) bool {
+			return t.AssigneeRepo != "" && anyRepoMatch([]string{t.AssigneeRepo}, resolved)
+		}), nil
+
 	case "id":
 		vals := valTexts(term.Values)
 		return neg(func(t *core.Task) bool {
@@ -904,7 +938,7 @@ func (c *queryCompiler) compileQualifier(term query.Term, neg func(func(*core.Ta
 		vals := term.Values
 		return neg(func(t *core.Task) bool { return anyTextMatch(c.body(t), vals, false) }), nil
 
-	case "created", "updated", "closed", "reviewed", "due":
+	case "created", "updated", "closed", "due":
 		return c.compileDate(term, neg)
 
 	case "value", "effort", "priority", "roi":

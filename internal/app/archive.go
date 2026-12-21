@@ -23,7 +23,7 @@ import (
 func archivable(idx *core.Index, doneLane string, cutoff time.Time, repos ...string) []string {
 	var ids []string
 	for _, t := range idx.Tasks {
-		if t.Status != doneLane || t.Closed == nil || !t.Closed.Before(cutoff) {
+		if t.Lane != doneLane || t.Closed == nil || !t.Closed.Before(cutoff) {
 			continue
 		}
 		if len(repos) > 0 && !containsAny(t.Repos, repos) {
@@ -158,8 +158,8 @@ func (a *App) ArchiveIDs(ids []string, dryRun bool) (*ArchiveReport, error) {
 		if i < 0 {
 			return nil, a.notFoundTask(id)
 		}
-		if t.Status != a.Cfg.DoneLane {
-			return nil, core.Validationf(id, "only done-lane tasks can be archived by id; %s is in %q (move it to %s first)", id, t.Status, a.Cfg.DoneLane)
+		if t.Lane != a.Cfg.DoneLane {
+			return nil, core.Validationf(id, "only done-lane tasks can be archived by id; %s is in %q (move it to %s first)", id, t.Lane, a.Cfg.DoneLane)
 		}
 		moved = append(moved, *t)
 	}
@@ -175,7 +175,7 @@ func (a *App) ArchiveIDs(ids []string, dryRun bool) (*ArchiveReport, error) {
 			Kind:    core.KindReferenced,
 			Subject: refs.Deps[0].To,
 			Msg: fmt.Sprintf("still depended on — %s; archiving would strand the edge (lint dep-missing, the dependent out of next), so nothing was archived: "+
-				"archive the dependents in the same call once they are done, or drop the edge (`furrow dep <dependent> <id> --rm`)", refs.summary()),
+				"archive the dependents in the same call once they are done, or drop the edge (`furrow set <dependent> --rm-dep <id>`)", refs.summary()),
 			Details: map[string]any{"references": refs},
 		}
 	}
@@ -219,7 +219,7 @@ func (r References) archivedDeps() []string {
 type ArchiveReport struct {
 	Tasks  []core.Task   `json:"tasks"`
 	Assets AssetTransfer `json:"assets"`
-	Held   []HeldTask    `json:"held"`
+	Held   []HeldTask    `json:"held_tasks"`
 }
 
 // HeldTask is one done task the age sweep selected but left in the hot store.
@@ -374,7 +374,7 @@ func (a *App) archiveMove(idx *core.Index, moved []core.Task, dryRun bool) (*Arc
 // write gate and each index's duplicate-id check. Both directions commit the
 // destination first, so a refusal Save raised itself came after bodies,
 // assets, or a whole index had landed, leaving the task in both stores behind
-// an error that said nothing was written: a read-only board still got an
+// an error that said nothing was written: an outdated board still got an
 // archive/ born under it (the fresh sibling passes the store's fresh-stamp
 // exemption, stamped with the BINARY's layout), and an archive/ on an older
 // layout refused only after the restored task was on the hot board (t-paax).
@@ -447,7 +447,7 @@ func refuseIDClash(moving []core.Task, dest *core.Index, where, verb string) err
 // every line of archive/'s (holdsProse). A blank one yields archive/'s: a
 // shard can come back without its body, and edit's empty placeholder is no
 // newer copy. ok=false when the board's body lacks one of archive/'s lines —
-// a note, an attach link or retitle's seeded heading written onto a
+// a note, an attach link or `set --title`'s seeded heading written onto a
 // body-less copy — since keeping either body would drop lines only a hand
 // merge can place.
 func pickFinishedBody(board, archived string) (useBoard, ok bool) {
@@ -462,7 +462,7 @@ func pickFinishedBody(board, archived string) (useBoard, ok bool) {
 // often, wherever it sits — a note or an attach link adds lines, and a
 // reorder only moves them. The one line exempt is archived's title heading,
 // retitleHeading's (the first real line when it is an H1, blank lines and an
-// occurrence's back-link allowed above it): retitle rewrites it, and the
+// occurrence's back-link allowed above it): `set --title` rewrites it, and the
 // shard carries the title. An occurrence's `previous: [[id]]` back-link
 // counts, being its only tie to its series.
 func holdsProse(board, archived string) bool {
@@ -542,9 +542,9 @@ func idSet(tasks []core.Task) map[string]bool {
 //
 // An id in both indexes is that middle state only when it is the same task
 // (core.SameTask). The re-run keeps the hot copy as it stands — an edit made
-// there since the interruption is the task's newest state — so that copy is
-// the one the session guard judges; the dep check skips it, since the call
-// adds no edge to the board; and only archive/'s copy goes. The hot body is
+// there since the interruption is the task's newest state; the dep check skips
+// it, since the call adds no edge to the board; and only archive/'s copy goes.
+// The hot body is
 // rewritten from archive/'s while it is blank or still holds archive/'s bytes,
 // the ones the interrupted run wrote, and a hot body that lacks one of
 // archive/'s lines refuses the call (pickFinishedBody, refuseBodyLoss). Under
@@ -631,16 +631,6 @@ func (a *App) Unarchive(ids []string) (*UnarchiveReport, error) {
 		return nil, refuseBodyLoss(lossy, "restored")
 	}
 	leaving := idSet(moved)
-	// Guarded like every task write: a restore puts tasks back on the hot
-	// board of the repos they carry, so a session holding one of those repos
-	// refuses it before anything moves (t-kw28).
-	var restoredRepos []string
-	for _, t := range moved {
-		restoredRepos = unionRepos(restoredRepos, t.Repos)
-	}
-	if err := a.guardRepos(strings.Join(ids, ","), restoredRepos, ""); err != nil {
-		return nil, err
-	}
 	// The mirror of ArchiveIDs' depHolds: a restored task whose dependency
 	// stays archived would read as blocked on an id the hot index lacks (lint
 	// dep-missing, the board's pre-push lint refusing the push). Restore them
@@ -658,7 +648,7 @@ func (a *App) Unarchive(ids []string) (*UnarchiveReport, error) {
 	}
 	arcEpics, err := arc.LoadEpics()
 	if err != nil {
-		return nil, err
+		return nil, inArchive(err)
 	}
 	plan, err := planAssets(arc, leaving, remainingIDs(arcIdx, arcEpics, leaving))
 	if err != nil {

@@ -18,7 +18,7 @@ import (
 //	verbatim.
 //
 // Comma is the reserved separator for identifier sets everywhere else in the
-// CLI (-s/-l comma-OR, and names containing a comma are documented as
+// CLI (--lane/-l comma-OR, and names containing a comma are documented as
 // unsupported), so a repeatable identifier flag that did NOT split made the
 // same spelling mean different things per command — `label --add "a,b"` was
 // two labels where `set --add-label "a,b"` was one (fixed in #197), and the
@@ -28,7 +28,7 @@ import (
 // it is classified under the rule (and named in the docs' enumerations if the
 // rule itself moves).
 //
-// The filter flags (-s/-l, lint --code/--exclude-code, next --lanes) are
+// The filter flags (--lane/-l, lint --code/--exclude-code, next --lanes) are
 // stringArray by DESIGN and still comma-OR: they join repeats and hand the
 // split to the one filter parser downstream (see joinOrFilter) — splitting at
 // the flag layer too would double-split. The rule is about what a comma MEANS
@@ -51,16 +51,13 @@ func TestRepeatableFlagNotationFrozen(t *testing.T) {
 		"epic set --add-repo":  "stringSlice",
 		"epic set --rm-label":  "stringSlice",
 		"epic set --rm-repo":   "stringSlice",
-		"label --add":          "stringSlice",
-		"label --rm":           "stringSlice",
-		"migrate --label":      "stringSlice",
-		"repo --add":           "stringSlice",
-		"repo --rm":            "stringSlice",
+		"set --add-dep":        "stringSlice",
 		"set --add-label":      "stringSlice",
 		"set --add-repo":       "stringSlice",
+		"set --rm-dep":         "stringSlice",
 		"set --rm-label":       "stringSlice",
 		"set --rm-repo":        "stringSlice",
-		"sync --body":          "stringSlice",
+		"sync --include-body":  "stringSlice",
 
 		// free text / path-like: verbatim (stringArray)
 		"add --check":         "stringArray",
@@ -70,30 +67,24 @@ func TestRepeatableFlagNotationFrozen(t *testing.T) {
 		"epic add --meta":     "stringArray",
 		"epic set --meta":     "stringArray",
 		"epic set --rm-meta":  "stringArray",
-		"ref --add":           "stringArray",
-		"ref --rm":            "stringArray",
+		"set --add-ref":       "stringArray",
+		"set --rm-ref":        "stringArray",
 
 		// filter flags: stringArray + downstream comma-OR split (joinOrFilter).
-		// done/move/set carry -l as a write-side SELECTOR, but it is the same
-		// filter (writeSelector.resolve routes through joinOrFilter+scopedQuery),
-		// so it classifies with the reads.
 		"brief --label":       "stringArray",
-		"done --label":        "stringArray",
 		"epic ls --label":     "stringArray",
 		"epic search --label": "stringArray",
-		"move --label":        "stringArray",
-		"set --label":         "stringArray",
 		"lint --code":         "stringArray",
 		"lint --exclude-code": "stringArray",
 		"ls --label":          "stringArray",
-		"ls --status":         "stringArray",
+		"ls --lane":           "stringArray",
 		"next --label":        "stringArray",
 		"next --lanes":        "stringArray",
 		"revisit --label":     "stringArray",
 		"search --label":      "stringArray",
-		"search --status":     "stringArray",
+		"search --lane":       "stringArray",
 		"stats --label":       "stringArray",
-		"stats --status":      "stringArray",
+		"stats --lane":        "stringArray",
 
 		// -q is free text (a query may carry commas and quotes), verbatim per
 		// occurrence and ANDed by joinQuery; -r and -e hold ONE identifier
@@ -103,14 +94,12 @@ func TestRepeatableFlagNotationFrozen(t *testing.T) {
 		// spelling is -q 'repo:a,b'.
 		"brief --repo":       "stringArray",
 		"done --query":       "stringArray",
-		"done --repo":        "stringArray",
 		"epic ls --repo":     "stringArray",
 		"epic search --repo": "stringArray",
 		"ls --epic":          "stringArray",
 		"ls --query":         "stringArray",
 		"ls --repo":          "stringArray",
 		"move --query":       "stringArray",
-		"move --repo":        "stringArray",
 		"next --epic":        "stringArray",
 		"next --query":       "stringArray",
 		"next --repo":        "stringArray",
@@ -121,14 +110,16 @@ func TestRepeatableFlagNotationFrozen(t *testing.T) {
 		"search --query":     "stringArray",
 		"search --repo":      "stringArray",
 		"set --query":        "stringArray",
-		"set --repo":         "stringArray",
 		"stats --epic":       "stringArray",
 		"stats --query":      "stringArray",
 		"stats --repo":       "stringArray",
 
 		// epic search's -e repeats for real: each occurrence names one epic
-		// to read, verbatim — a title substring may carry a comma.
+		// to read, verbatim — a title substring may carry a comma. An epic's
+		// dep is the same kind of reference.
 		"epic search --epic": "stringArray",
+		"epic set --add-dep": "stringArray",
+		"epic set --rm-dep":  "stringArray",
 	}
 
 	got := map[string]string{}

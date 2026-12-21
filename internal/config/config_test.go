@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,26 +27,6 @@ func TestLintArchiveDoneParsing(t *testing.T) {
 	}
 	if len(warn) == 0 {
 		t.Error("a negative archive_done should warn")
-	}
-}
-
-// TestAliasParsing pins t-awsb: the board [alias] table parses, and a
-// blank-value entry drops with a clamp warning (clamp-don't-reject).
-func TestAliasParsing(t *testing.T) {
-	path := writeTOML(t, "[alias]\ntriage = \"ls -s inbox,backlog\"\nempty = \"\"\n")
-	cfg, warn, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Alias["triage"] != "ls -s inbox,backlog" {
-		t.Errorf("triage alias should parse: %v", cfg.Alias)
-	}
-	if _, ok := cfg.Alias["empty"]; ok {
-		t.Errorf("an empty-value alias should be dropped: %v", cfg.Alias)
-	}
-	joined := strings.Join(warn, "\n")
-	if !strings.Contains(joined, "empty") {
-		t.Errorf("an empty-value alias should warn: %v", warn)
 	}
 }
 
@@ -296,18 +277,27 @@ func anyHas(ss []string, sub string) bool {
 	return false
 }
 
-func TestLabelsRequired(t *testing.T) {
+// [lint].epic_required is a switch, off unless the board sets it. The two
+// marker lists v11 removed are unknown keys now: they clamp with a warning
+// that names them instead of switching anything on.
+func TestLintEpicRequired(t *testing.T) {
 	c, _, _ := Load(filepath.Join(t.TempDir(), "absent.toml"))
-	if c.LabelsRequired {
-		t.Error("labels.required should default to false")
+	if c.LintEpicRequired {
+		t.Error("lint.epic_required should default to false")
 	}
-	p := writeTOML(t, "[labels]\nrequired = true\n")
-	c, _, err := Load(p)
+	p := writeTOML(t, "[lint]\nepic_required = true\ntitle_scope_markers = [\"only:\"]\nprovenance_markers = [\"Source:\"]\n")
+	c, warn, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.LabelsRequired {
-		t.Error("labels.required = true should parse as true")
+	if !c.LintEpicRequired {
+		t.Error("lint.epic_required = true should parse as true")
+	}
+	joined := strings.Join(warn, "\n")
+	for _, gone := range []string{"title_scope_markers", "provenance_markers"} {
+		if !strings.Contains(joined, gone) {
+			t.Errorf("no warning names the removed key %s: %v", gone, warn)
+		}
 	}
 }
 
@@ -447,11 +437,11 @@ func TestLoadBytesSalvagesWrongTypedKeys(t *testing.T) {
 // A table defined twice is malformed TOML and stays fatal. The salvaging
 // decoder used to blank the second header line as if it were a wrong-typed
 // key: the keys under it then fell into whatever table stood above, so a
-// stray second `[lanes]` at the end of the template turned `default = "nope"`
-// into the alias `default` — runnable — while the warning blamed a key path
+// stray second `[lanes]` at the end of the template had its `default = "nope"`
+// read as a key of the table above it, while the warning blamed a key path
 // that does not exist (t-ge22).
 func TestDuplicateTableIsFatal(t *testing.T) {
-	doc := "[lanes]\ndefault = \"inbox\"\n\n[alias]\nx = \"ls\"\n\n[lanes]\ndefault = \"nope\"\n"
+	doc := "[lanes]\ndefault = \"inbox\"\n\n[next]\nlanes = [\"inbox\"]\n\n[lanes]\ndefault = \"nope\"\n"
 	c, warn, err := LoadBytes([]byte(doc), "config.toml")
 	if err == nil {
 		t.Fatalf("a duplicate [lanes] must be a hard error, got config %+v warnings %q", c, warn)
@@ -506,16 +496,16 @@ func TestSalvageBlanksTheWholeValueSpan(t *testing.T) {
 }
 
 // Two reads of one file word their warnings in one order: the map-walked
-// sections ([lint.severity], [alias], a salvaged [[board]], [session]) are
-// walked sorted.
+// sections ([lint.severity], a salvaged [[board]] and the unknown tables
+// beside it) are walked sorted.
 func TestWarningsAreOrderedDeterministically(t *testing.T) {
-	doc := "[alias]\nb = \"\"\na = \"\"\nc = \"\"\n\n[lint.severity]\nz = \"loud\"\ny = \"loud\"\nx = \"loud\"\n"
+	doc := "[lint.severity]\nz = \"loud\"\ny = \"loud\"\nx = \"loud\"\n"
 	_, first, err := LoadBytes([]byte(doc), "config.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first) != 6 {
-		t.Fatalf("warnings = %v; want 6", first)
+	if len(first) != 3 {
+		t.Fatalf("warnings = %v; want 3", first)
 	}
 	for i := 0; i < 30; i++ {
 		_, again, _ := LoadBytes([]byte(doc), "config.toml")
@@ -523,7 +513,7 @@ func TestWarningsAreOrderedDeterministically(t *testing.T) {
 			t.Fatalf("run %d ordered the warnings differently:\n%v\n%v", i, first, again)
 		}
 	}
-	g := "[[board]]\npath = \"p\"\nscopes = [\"/s\"]\nzz = 1\nyy = 1\nxx = 1\nrepo = 1\n\n[session]\nbb = 1\naa = 1\n"
+	g := "[[board]]\npath = \"p\"\nscopes = [\"/s\"]\nzz = 1\nyy = 1\nxx = 1\nrepo = 1\n\n[zz]\nb = 1\n\n[yy]\na = 1\n"
 	_, gfirst, err := LoadGlobalBytes([]byte(g), "user.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -536,14 +526,65 @@ func TestWarningsAreOrderedDeterministically(t *testing.T) {
 	}
 }
 
-// A [session] table in a BOARD config is the pre-#458 layout: the warning
-// says where it went, not just "unknown key".
-func TestBoardSessionTableIsATombstone(t *testing.T) {
-	_, warn, err := LoadBytes([]byte("[session]\nguard = \"warn\"\n"), "config.toml")
-	if err != nil {
-		t.Fatal(err)
+// A table the user config does not know warns once on either decode path —
+// the strict one, and the salvage a type error elsewhere in the file falls
+// back to — and the [[board]] entry beside it still reads.
+func TestUserConfigUnknownTableWarnsOnBothPaths(t *testing.T) {
+	const entry = "[[board]]\npath = \"p\"\nscopes = [\"/s\"]\n"
+	for name, doc := range map[string]string{
+		"strict":  entry + "\n[nosuch]\nkey = \"v\"\n",
+		"salvage": entry + "\n[nosuch]\nkey = \"v\"\n\n[[board]]\npath = 1\n",
+	} {
+		g, warn, err := LoadGlobalBytes([]byte(doc), "user.toml")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(g.Boards) != 1 || g.Boards[0].Path != "p" {
+			t.Errorf("%s: boards = %+v; want the healthy entry", name, g.Boards)
+		}
+		n := 0
+		for _, w := range warn {
+			if strings.Contains(w, `unknown key "nosuch`) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: warnings = %v; want one naming the unknown table", name, warn)
+		}
 	}
-	if len(warn) != 1 || !strings.Contains(warn[0], "config set --user session.") {
-		t.Errorf("warnings = %v; want the tombstone pointing at --user", warn)
+}
+
+// The keys v11 removed are ordinary unknown keys now: a config that still
+// carries one keeps working, and the warning names the file, the line and the
+// key (a whole table by its header), so `furrow lint` (config-clamp) points
+// at the line to delete. No reader
+// knows the old spellings (t-sxf6).
+func TestRemovedKeysWarnWithTheirLine(t *testing.T) {
+	board := "[lanes]\ndefault = \"inbox\"\n\n[labels]\nrequired = true\n\n[alias]\ntriage = \"ls --lane inbox\"\n"
+	c, warn, err := LoadBytes([]byte(board), "config.toml")
+	if err != nil {
+		t.Fatalf("a board config with removed keys must still load: %v", err)
+	}
+	if c.DefaultLane != "inbox" {
+		t.Errorf("the keys beside the removed ones must still read: default = %q", c.DefaultLane)
+	}
+	for _, want := range []string{`config.toml:4: unknown key "labels"; ignored`, `config.toml:7: unknown key "alias"; ignored`} {
+		if !slices.Contains(warn, want) {
+			t.Errorf("warnings = %q, want %q among them", warn, want)
+		}
+	}
+
+	user := "[[board]]\npath = \"/b/.furrow\"\nscopes = [\"/b\"]\nlabel = \"tracked\"\n"
+	g, gwarn, err := LoadGlobalBytes([]byte(user), "user.toml")
+	if err != nil || len(g.Boards) != 1 {
+		t.Fatalf("a user config with a removed key must keep its board: %+v, %v", g, err)
+	}
+	if want := `user.toml:4: unknown key "board.label"; ignored`; !slices.Contains(gwarn, want) {
+		t.Errorf("user-config warnings = %q, want %q among them", gwarn, want)
+	}
+
+	_, pwarn, err := LoadPointer(writePointer(t, "board = \"/abs/.furrow\"\ndefault_label = \"chord\"\n"))
+	if err != nil || len(pwarn) != 1 || !strings.Contains(pwarn[0], `:2: unknown key "default_label"; ignored`) {
+		t.Errorf("pointer warnings = %q (err %v), want the unknown key named with its line", pwarn, err)
 	}
 }

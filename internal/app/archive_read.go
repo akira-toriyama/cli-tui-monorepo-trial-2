@@ -3,6 +3,8 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 	"github.com/akira-toriyama/furrow/v10/internal/store/fsstore"
@@ -48,8 +50,8 @@ func (a *App) isRetiredID(id string) (bool, error) {
 }
 
 // archiveLoad is the ONE path that reads the archive index: open the sibling
-// store, load it and canonicalize it like the hot index (core.Canonicalize),
-// so every archived read — ls/show/search --archived, the retired-id probes,
+// store, load it, canonicalize it and settle its claims like the hot index
+// (core.Canonicalize, settleClaims), so every archived read — ls/show/search --archived, the retired-id probes,
 // Archive and Unarchive themselves — renders and resolves from the same normal
 // form. Three of the six load sites used to canonicalize on their own and the
 // other three not at all (t-bt89). A missing archive dir loads as an empty
@@ -61,10 +63,33 @@ func (a *App) archiveLoad() (*fsstore.Store, *core.Index, error) {
 	}
 	idx, err := arc.Load()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, inArchive(err)
 	}
 	core.Canonicalize(idx, a.Cfg.Lanes)
+	a.settleClaims(idx)
 	return arc, idx, nil
+}
+
+// inArchive names the archive store in a layout refusal. The store's own
+// message says "board is schema vN" for either store, and an archive that fell
+// behind a current board read as the whole board being refused (t-rns9).
+// `furrow upgrade` raises both, so the remedy the message names is right as
+// it stands. A shard that does not parse — the load's one validation error —
+// arrives under its store-relative path (`tasks/<id>.json: …`), which names a
+// file of the hot store until `archive/` leads it. Any other error is
+// returned as it is.
+func inArchive(err error) error {
+	ce := core.AsError(err)
+	if ce == nil {
+		return err
+	}
+	switch ce.Kind {
+	case core.KindSchemaUpgradeRequired, core.KindSchemaTooOld, core.KindSchemaTooNew:
+		return ce.WithPrefixf("archive store: ")
+	case core.KindValidation:
+		return ce.WithPrefixf("archive/")
+	}
+	return err
 }
 
 // listIndex picks List's source index: the archive store when o.Archived, else
@@ -93,7 +118,7 @@ func (a *App) listIndex(o QueryOpts) (*core.Index, error) {
 // block printed `deps: 1/1 done` where the archive alone says 0/1. Two reads
 // disagreeing about one task is the defect this whole change exists to close,
 // so the union is refused and `[?]` is accepted: it is the honest answer for a
-// snapshot read, and it matches `dep --list`, which will not resolve an
+// snapshot read, and it matches the live `show`, which will not resolve an
 // archived id either (exit 1, not found).
 func (a *App) GetBatchArchived(ids []string, withBody bool) ([]ShowItem, []string, error) {
 	arc, idx, err := a.archiveLoad()
@@ -104,11 +129,11 @@ func (a *App) GetBatchArchived(ids []string, withBody bool) ([]ShowItem, []strin
 	if err != nil {
 		return nil, nil, err
 	}
-	// The box title DOES cross the line (fillHandedOnTo's pointer is the only
+	// The epic title DOES cross the line (fillHandedOnTo's pointer is the only
 	// other fact that does), and for a reason
-	// the deps do not share: boxes are never archived, so the live epic store is
-	// not "the other snapshot" — it is the only store a box has ever lived in,
-	// and no listing read renders a box title to disagree with. Read at most
+	// the deps do not share: epics are never archived, so the live epic store is
+	// not "the other snapshot" — it is the only store an epic has ever lived in,
+	// and no listing read renders an epic title to disagree with. Read at most
 	// once, and only when something in the batch is actually filed.
 	var epics []core.Epic
 	loaded := false
@@ -118,7 +143,7 @@ func (a *App) GetBatchArchived(ids []string, withBody bool) ([]ShowItem, []strin
 		}
 		if !loaded {
 			// Best effort, exactly as the hot read's task branch is: an
-			// unreadable box store must not turn a retired task's read into an
+			// unreadable epic store must not turn a retired task's read into an
 			// error, and a nil ref falls back to the bare id.
 			epics, _ = a.Store.LoadEpics()
 			loaded = true
@@ -131,9 +156,36 @@ func (a *App) GetBatchArchived(ids []string, withBody bool) ([]ShowItem, []strin
 	return items, missing, nil
 }
 
+// ShowArchived is the read behind `furrow show <id> --archived`: ONE task, from
+// the archive alone (GetBatchArchived's snapshot rule). The archive holds tasks
+// only, so a ref that names an epic is refused as bad usage rather than reported
+// missing — the epic may well exist, and a caller branching on not-found would
+// conclude it is gone.
+func (a *App) ShowArchived(id string, withBody bool) (ShowItem, error) {
+	items, _, err := a.GetBatchArchived([]string{id}, withBody)
+	if err != nil {
+		return ShowItem{}, err
+	}
+	if len(items) == 0 {
+		// Not RefTargetsEpic: a ref several epics match is not "an epic".
+		if epic, miss, rerr := a.routeRef(id); rerr == nil && (epic || miss != nil && a.isEpicIDShape(id)) {
+			return ShowItem{}, core.Validationf(id, "%s is an epic — --archived reads the task archive, and epics are never archived (drop the flag to read it)", id)
+		}
+		// The mirror of the plain read's archive hint: a live task is a
+		// different situation from a typo. Best effort, as that probe is.
+		e := core.NotFound(id)
+		e.Msg = fmt.Sprintf("%s is not in the archive", id)
+		if idx, lerr := a.load(); lerr == nil && idx.Has(id) {
+			e.Msg += fmt.Sprintf(" (it is a live task — read it with `furrow show %s`)", id)
+		}
+		return ShowItem{}, e
+	}
+	return items[0], nil
+}
+
 // fillHandedOnTo names each archived item's successor: from the archive when
 // it holds it, else from the HOT store — the second fact that crosses the
-// line, on the box title's own grounds. No listing read renders the pointer,
+// line, on the epic title's own grounds. No listing read renders the pointer,
 // so no two reads can disagree about it; and a series runs out of the archive
 // toward the hot store, never back: archive/ takes done tasks only, so the
 // open occurrence is never in it, and the age sweep retires a predecessor no
@@ -148,7 +200,7 @@ func (a *App) GetBatchArchived(ids []string, withBody bool) ([]ShowItem, []strin
 //
 // The hot index is loaded at most once per batch, and only when some item's
 // successor is not in the archive; each pool reads a candidate body at most
-// once per batch (seriesPool.previous). Best effort, as the box title is: an
+// once per batch (seriesPool.previous). Best effort, as the epic title is: an
 // unreadable hot store must not turn a retired task's read into an error.
 func (a *App) fillHandedOnTo(items []ShowItem, archive *seriesPool) {
 	var hot *seriesPool
@@ -177,9 +229,15 @@ func (a *App) fillHandedOnTo(items []ShowItem, archive *seriesPool) {
 // is actually ARCHIVED: a retired task is a different situation from a typo,
 // and until t-yszb every mutator returned the bare miss while only `show` knew
 // to mention the archive. Best-effort probe (ArchivedContains' contract): no
-// archive, no enrichment — never a different error.
+// archive, no enrichment — never a different error. An id that is an EPIC's
+// is a third situation (otherKind), and the miss names the commands that take
+// it.
 func (a *App) notFoundTask(id string) *core.Error {
 	e := core.NotFound(id)
+	if len(a.otherKind([]string{id}, true)) > 0 {
+		e.Msg += " (it is an epic — use `furrow epic set|done|…`)"
+		return e
+	}
 	if arch := a.ArchivedContains([]string{id}); len(arch) > 0 {
 		e.Msg += fmt.Sprintf(" (it is archived — restore it with `furrow unarchive %s`, or read it with `furrow show %s --archived`)", id, id)
 		e.Details = map[string]any{"archived": arch}
@@ -199,7 +257,50 @@ func (a *App) batchMissingErr(missing []string, total int, verb string) *core.Er
 		details["archived"] = arch
 		msg += fmt.Sprintf(" (%d archived — restore with `furrow unarchive`, or read with `furrow show --archived`)", len(arch))
 	}
+	if epics := a.otherKind(missing, true); len(epics) > 0 {
+		is := "is an epic"
+		if len(epics) > 1 {
+			is = "are epics"
+		}
+		msg += fmt.Sprintf(" (%s %s — use `furrow epic set|done|…`)", strings.Join(epics, ", "), is)
+	}
 	return &core.Error{Code: core.CodeNotFound, Kind: core.KindNotFound, Msg: msg, Details: details}
+}
+
+// otherKind returns the ids that exist as the OTHER entity than the one a
+// lookup wanted: an epic's id handed to a task command (wantTask), a task's
+// handed to an epic command. Such an id is real, so "not found" alone reads
+// as a typo. The shard filenames answer, never a read of the id as a path,
+// and best effort as ArchivedContains is: a listing that fails names nothing.
+func (a *App) otherKind(ids []string, wantTask bool) []string {
+	list := a.Store.ListTaskIDs
+	if wantTask {
+		list = a.Store.ListEpicIDs
+	}
+	have, err := list()
+	if err != nil {
+		return nil
+	}
+	var other []string
+	for _, id := range ids {
+		if slices.Contains(have, id) {
+			other = append(other, id)
+		}
+	}
+	return other
+}
+
+// epicSubjectMiss completes the epic resolver's miss on an epic COMMAND's own
+// operand that is a task's id, notFoundTask's twin. Only there: a `-e <ref>`
+// names the epic of a task write, where the task commands are no remedy.
+func (a *App) epicSubjectMiss(ref string, err error) error {
+	ce := core.AsError(err)
+	if ce == nil || ce.Kind != core.KindEpicNotFound || len(a.otherKind([]string{ref}, false)) == 0 {
+		return err
+	}
+	c := *ce
+	c.Msg += " (it is a task — use `furrow set|done|…`)"
+	return &c
 }
 
 // archiveIndex loads the archive store's index, best-effort: a non-file-backed

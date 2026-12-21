@@ -46,9 +46,9 @@ var (
 	defaultIDPrefix = "t-"
 	defaultIDWidth  = 5 // number of random suffix chars in a new id (e.g. t-k3m9p)
 	// defaultEpicIDPrefix is the [ids].epic_prefix: epics get their OWN prefix so
-	// an id names its entity kind on sight (e-k3m9 is a box, t-k3m9p is work).
+	// an id names its entity kind on sight (e-k3m9 is an epic, t-k3m9p is work).
 	// That is what lets epics share the task bodies/ directory — and therefore
-	// `furrow edit`, `furrow sync -b`, the bodies/*.md union-merge rule, and the
+	// `furrow edit`, `furrow sync --include-body`, the bodies/*.md union-merge rule, and the
 	// orphan-body lint — instead of duplicating all four for a second dir.
 	defaultEpicIDPrefix = "e-"
 
@@ -58,26 +58,6 @@ var (
 	// `furrow revisit` flags it stale. A config stale_days of 0 disables the
 	// stale signal (the other revisit signals still fire).
 	defaultRevisitStaleDays = 30
-
-	// defaultReviewStaleAfterDays is how long a repo may go without a human
-	// review before `furrow sync` nudges "N days unreviewed" (the per-repo
-	// staleness clock a `furrow review <repo>` resets). A config
-	// stale_after_days of 0 disables the nudge. The GTD weekly-review cadence
-	// motivates the 14-day default (two missed weeks).
-	defaultReviewStaleAfterDays = 14
-
-	// defaultSessionBusySeconds is the user-level [session].busy_seconds: how
-	// long another AI agent session on this machine, whose turn is NOT known
-	// to have ended, keeps counting as WORKING in the repo it sits in after
-	// its last transcript write — which makes a later session's write into
-	// that repo refuse (session-busy) rather than merely warn (session_warn).
-	// An ended turn is idle at once, so the window only bounds the mid-turn
-	// reading: five minutes covers the ordinary gap between tool calls, and a
-	// long build or an unanswered permission prompt exceeding it demotes the
-	// refusal to a warning instead of refusing forever. A session whose
-	// transcript cannot be read is measured from its start instead, under the
-	// same ceiling. The section itself is session.go (GlobalSession).
-	defaultSessionBusySeconds = 300
 )
 
 // Config is the effective, validated configuration the rest of furrow reads.
@@ -122,7 +102,7 @@ type Config struct {
 
 	// RevisitWatchLanes are the [revisit].watch_lanes: parked lanes (terminal,
 	// not the done lane) whose tasks revisit keeps watching for the two signals
-	// that say a wait may be over — stale and dep_done — and that lint's
+	// that say a wait may be over — stale and dep-done — and that lint's
 	// reconcile-gap keeps reading with them. Empty (the default) = every
 	// terminal lane is out of revisit's sight, which is what every board had
 	// before the key existed.
@@ -133,40 +113,16 @@ type Config struct {
 	// left alone.
 	RevisitWatchLanes map[string]bool
 
-	// ReviewStaleAfterDays is how many days a repo may go without a human review
-	// before `furrow sync` nudges it as unreviewed; 0 disables the nudge.
-	ReviewStaleAfterDays int
-
-	LabelsRequired bool // when true, a task with zero labels is rejected/flagged
-
 	// LintArchiveDone is the [lint].archive_done nudge threshold: `furrow lint`
 	// warns when at least this many done tasks are older than ArchiveOlderThanDays
 	// and ready to archive. 0 (default) disables the nudge.
 	LintArchiveDone int
-
-	// LintProvenanceMarkers are the [lint].provenance_markers: when non-empty,
-	// `furrow lint` warns `provenance-missing` on every OPEN, non-terminal task
-	// whose body contains none of these substrings (case-insensitive). The list
-	// is the operator's own vocabulary for "where this came from / how it was
-	// verified" — furrow ships no default wording (empty = the check is off),
-	// because the words are a board convention, not the tool's.
-	LintProvenanceMarkers []string
 
 	// LintIgnoreCodes are the [lint].ignore_codes: lint codes suppressed on every
 	// `furrow lint`. Trimmed + deduped, stored verbatim (config is core-free and
 	// cannot know the code vocabulary); an entry naming no real code is a no-op the
 	// app-layer lint warns about (clamp-don't-reject). Empty = suppress nothing.
 	LintIgnoreCodes []string
-
-	// LintTitleScopeMarkers are the [lint].title_scope_markers: when non-empty,
-	// `furrow lint` warns `title-scope-marker` on every open, non-terminal task
-	// whose TITLE contains one of these substrings (case-insensitive). The
-	// marker is the board's own idiom for "this task's scope was narrowed in
-	// place" — a title like "fix X (残り: docs only)" — which is the signal to
-	// retire the task or split the remainder out, not to keep annotating.
-	// Furrow ships no default wording (empty = off): the words are a board
-	// convention, exactly like provenance_markers.
-	LintTitleScopeMarkers []string
 
 	// LintStaleInboxDays is the [lint].stale_inbox_days: when > 0, `furrow
 	// lint` warns `stale-inbox` on every open task that has sat in the DEFAULT
@@ -177,13 +133,19 @@ type Config struct {
 	// 0 (the default) keeps the check off.
 	LintStaleInboxDays int
 
+	// LintEpicRequired is the [lint].epic_required switch: when true, `furrow
+	// lint` errors `epic-required` on every open task filed under no epic, once
+	// the board has an epic. Off by default: an unfiled task is a state furrow
+	// itself handles (next hands it out beside the active epic's), so requiring
+	// an epic is a board's choice, never an integrity rule.
+	LintEpicRequired bool
+
 	// LintSeverity is the [lint.severity] table: lint code -> "error" | "warn",
 	// the board's own override of a code's shipped level. It exists for the code
-	// whose DEFAULT level fits one operation and not another — due-overdue is an
-	// error because a shared board's CI gate is its consumer, and a standalone
-	// board (which has no CI to redden) demotes it to warn in one committed line
-	// instead of chasing ignore_codes as hygiene codes accrue (severity keeps the
-	// finding VISIBLE; ignore erases it). Levels are validated on load (error |
+	// whose DEFAULT level fits one operation and not another — due-overdue ships
+	// as a warn, and a board whose scheduled CI run should go red on a passed
+	// date promotes it to error in one committed line (severity keeps a demoted
+	// finding VISIBLE; ignore_codes erases it). Levels are validated on load (error |
 	// warn — anything else clamps away with a warning, which is what lets `config
 	// set` refuse a typo'd level before writing it); whether the code names a
 	// real check is core's vocabulary, so app.Lint warns about a dead entry
@@ -191,12 +153,6 @@ type Config struct {
 	// so demoting the last error makes `furrow lint` exit 0. Empty (default) =
 	// every code keeps its shipped level.
 	LintSeverity map[string]string
-
-	// Alias is the board-level [alias] table (name -> command string) that
-	// `furrow <name> …` expands git-style. Empty when unset; a nil map is fine to
-	// range over. Builtin-shadowing entries are inert (expansion checks builtins
-	// first) and flagged by lint.
-	Alias map[string]string
 
 	// Mode is the board's MODE axis: ModeShared (a git remote and co-writers) or
 	// ModeStandalone (one machine, no remote). It changes only USER-FACING
@@ -239,7 +195,6 @@ func Default() *Config {
 		IDWidth:              defaultIDWidth,
 		ArchiveOlderThanDays: defaultArchiveOlderThanDays,
 		RevisitStaleDays:     defaultRevisitStaleDays,
-		ReviewStaleAfterDays: defaultReviewStaleAfterDays,
 		DueIgnoreLanes:       setOf(defaultDueIgnoreLanes),
 		Mode:                 defaultMode,
 	}
@@ -281,7 +236,7 @@ func (c *Config) LaneRank(lane string) (int, bool) {
 	return 0, false
 }
 
-// IsLane reports whether lane is a configured status.
+// IsLane reports whether lane is a configured lane.
 func (c *Config) IsLane(lane string) bool {
 	_, ok := c.LaneRank(lane)
 	return ok
@@ -334,7 +289,7 @@ const (
 
 // defaultMode is what a board declares by omission. Shared is the default
 // because it is the setup every fleet-facing guarantee assumes (sync, the
-// flag day, the SetStatus-task footer, due-overdue shipping as an error).
+// flag day, the SetLane-task footer).
 const defaultMode = ModeShared
 
 // Modes returns the mode vocabulary in declaration order — the machine source

@@ -15,7 +15,7 @@ import (
 )
 
 // printTaskTable renders tasks as an aligned text table (human output). It is
-// deliberately plain (no box drawing) so it greps and copies cleanly.
+// deliberately plain (no epic drawing) so it greps and copies cleanly.
 func printTaskTable(a *app.App, tasks []core.Task) {
 	printRows(a, tasks, nil, nil)
 }
@@ -58,14 +58,14 @@ func printRows(a *app.App, tasks []core.Task, glyphs, trail []string) {
 		return
 	}
 	wID := max(len("ID"), maxLen(cells(tasks, func(t core.Task) string { return t.ID })))
-	wStatus := max(len("STATUS"), maxLen(cells(tasks, func(t core.Task) string { return t.Status })))
+	wLane := max(len("LANE"), maxLen(cells(tasks, func(t core.Task) string { return t.Lane })))
 	lead := func(g string) string {
 		if glyphs == nil {
 			return ""
 		}
 		return g + "  "
 	}
-	fmt.Fprintf(out, "%s%-*s  %-*s  %5s  %s\n", lead(" "), wID, "ID", wStatus, "STATUS", "PRIO", "TITLE")
+	fmt.Fprintf(out, "%s%-*s  %-*s  %5s  %s\n", lead(" "), wID, "ID", wLane, "LANE", "PRIO", "TITLE")
 	for i, t := range tasks {
 		title := t.Title
 		if len(t.Labels) > 0 {
@@ -74,7 +74,7 @@ func printRows(a *app.App, tasks []core.Task, glyphs, trail []string) {
 		if len(t.Repos) > 0 {
 			title += "  (" + strings.Join(t.Repos, ",") + ")"
 		}
-		title = withTags(title, dueTag(a, &t), repeatTag(&t))
+		title = withTags(title, dueTag(a, &t), repeatTag(&t), claimTag(&t))
 		g := ""
 		if glyphs != nil {
 			g = glyphs[i]
@@ -82,7 +82,7 @@ func printRows(a *app.App, tasks []core.Task, glyphs, trail []string) {
 		if trail != nil && trail[i] != "" {
 			title += "  ← " + trail[i]
 		}
-		fmt.Fprintf(out, "%s%-*s  %-*s  %5d  %s\n", lead(g), wID, t.ID, wStatus, t.Status, t.Priority, title)
+		fmt.Fprintf(out, "%s%-*s  %-*s  %5d  %s\n", lead(g), wID, t.ID, wLane, t.Lane, t.Priority, title)
 	}
 }
 
@@ -100,7 +100,7 @@ type actionReason struct {
 // actionableView is a `next` task plus its reason (JSON/NDJSON output only).
 type actionableView struct {
 	core.Task
-	Reason actionReason `json:"reason"`
+	Why actionReason `json:"why"`
 }
 
 func reasonFor(t core.Task) actionReason {
@@ -108,9 +108,9 @@ func reasonFor(t core.Task) actionReason {
 	if deps == nil {
 		deps = []string{}
 	}
-	// A task is in `next` only when its status is a next-lane and every dep is
+	// A task is in `next` only when its lane is a next-lane and every dep is
 	// done, so the lane qualifies it and its deps are exactly what it satisfied.
-	return actionReason{InNextLane: t.Status, DepsSatisfied: deps}
+	return actionReason{InNextLane: t.Lane, DepsSatisfied: deps}
 }
 
 // emitActionable renders `next` results. In --json / --ndjson it attaches a
@@ -122,7 +122,7 @@ func reasonFor(t core.Task) actionReason {
 func emitActionable(a *app.App, tasks []core.Task) error {
 	views := make([]actionableView, 0, len(tasks))
 	for _, t := range tasks {
-		views = append(views, actionableView{Task: t, Reason: reasonFor(t)})
+		views = append(views, actionableView{Task: t, Why: reasonFor(t)})
 	}
 	emitList(views, func() {
 		if len(tasks) == 0 {
@@ -138,13 +138,13 @@ func emitActionable(a *app.App, tasks []core.Task) error {
 // output only) — the agent's worklist of metadata to fix.
 type revisitView struct {
 	core.Task
-	Revisit []core.RevisitReason `json:"revisit"`
+	Signals []core.RevisitReason `json:"signals"`
 }
 
 // signalTrailer is the human row's rendering of a task's revisit signals:
 // `code: detail` pairs joined by `; ` (a detail is a sentence, so the id
 // separator `, ` would read as part of it), in the order the JSON carries them.
-// The detail rides with the code because the code alone misleads: `dep_done`
+// The detail rides with the code because the code alone misleads: `dep-done`
 // was read as "every dep is done" in seven drill runs running, and only
 // `--json` said it meant one dep — the row now names that dep.
 func signalTrailer(rs []core.RevisitReason) string {
@@ -168,7 +168,7 @@ func signalTrailer(rs []core.RevisitReason) string {
 func emitRevisit(a *app.App, items []app.RevisitItem) error {
 	views := make([]revisitView, 0, len(items))
 	for _, it := range items {
-		views = append(views, revisitView{Task: it.Task, Revisit: it.Reasons})
+		views = append(views, revisitView{Task: it.Task, Signals: it.Reasons})
 	}
 	emitList(views, func() {
 		tasks := make([]core.Task, 0, len(items))

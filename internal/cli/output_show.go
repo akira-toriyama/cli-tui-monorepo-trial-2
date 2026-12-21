@@ -26,10 +26,14 @@ import (
 // now prints each dep's lane; leaving JSON behind would recreate the divergence
 // t-pqme is remembered for.
 //
-// Deliberately NOT a resolved dep array: `deps` already names the edges and
-// `dep --list --json` is the resolved-both-directions shape. A second spelling
-// of the same edge set in a second command is a drift surface; blocked_by is the
-// CONCLUSION, which is what a caller of `show` lacked.
+// Deliberately NOT a resolved dep array: `deps` already names the edges, and
+// blocked_by is the CONCLUSION, which is what a caller of `show` lacked.
+//
+// blocks is the reverse edge — the ids of the tasks that name this one in
+// their deps — and `show` is the one read that carries it (t-h47w: `dep
+// --list` was a second command for the other half of one neighbourhood). Ids,
+// as `deps` is: `ls -q depends-on:<id>` lists the same tasks as rows, each
+// with its own blocked_by. Always present ([] when nothing waits).
 //
 // All four view shapes carry the pair, --no-body included: that flag trims the
 // PROSE and handed_on_to with it (showTaskView says why), never the facts the
@@ -40,17 +44,22 @@ import (
 // it had and the new keys append — the shard rule's reasoning (a new field goes
 // at the end) applied to a view. metaView is the exception on purpose: with no
 // view extras to follow, Task-then-facts is listItemView's own order, which is
-// what "key-for-key an ls row" means.
+// what "an ls row, then blocks" means.
 type showFacts struct {
 	Actionable bool     `json:"actionable"`
 	BlockedBy  []string `json:"blocked_by"`
+	Blocks     []string `json:"blocks"`
 }
 
 func factsOf(it app.ShowItem) showFacts {
-	return showFacts{Actionable: it.Actionable, BlockedBy: it.BlockedBy}
+	blocks := make([]string, 0, len(it.Blocks))
+	for _, b := range it.Blocks {
+		blocks = append(blocks, b.ID)
+	}
+	return showFacts{Actionable: it.Actionable, BlockedBy: it.BlockedBy, Blocks: blocks}
 }
 
-// taskView is task + body_text, and nothing else. `brief --json` embeds it for
+// taskView is task + `body` (the prose), and nothing else. `brief --json` embeds it for
 // its next[] rows (output_brief.go), so it is SHARED and must stay exactly that
 // shape: the facts `show` adds live in showTaskView, not here. Widening this
 // type silently added actionable/blocked_by to brief's rows — built without the
@@ -58,25 +67,25 @@ func factsOf(it app.ShowItem) showFacts {
 // construction. A shape two commands emit is changed on purpose or not at all.
 type taskView struct {
 	core.Task
-	BodyText string `json:"body_text"`
+	Body string `json:"body"`
 }
 
 // showTaskView is `show`'s default shape: taskView's fields plus the derived
-// facts. core.Task is EMBEDDED, so it must never grow a MarshalJSON — body_text
+// facts. core.Task is EMBEDDED, so it must never grow a MarshalJSON — `body`
 // and the showFacts siblings would silently vanish (the listItemView discipline).
 //
 // handed_on_to is the occurrence this task's close handed its series on to
-// (app.ShowItem.HandedOnTo), and it rides exactly where body_text rides — this
+// (app.ShowItem.HandedOnTo), and it rides exactly where `body` rides — this
 // shape and backlinkView:
 //   - ALWAYS present there, null when there is no successor. Omitting it would
 //     leave a reader unable to tell "nothing took over" from a binary that
 //     predates the key (RepeatReport's reasoning, and `closed`'s own null).
-//   - ABSENT from both --no-body shapes, as body_text is. metaView has to stay
-//     key-for-key an `ls` row, which cannot carry it, and the app derives the
+//   - ABSENT from both --no-body shapes, as `body` is. metaView has to stay
+//     an `ls` row plus `blocks`, which cannot carry it, and the app derives the
 //     pointer only on a read that loads bodies. metaBacklinkView goes without
 //     it for that second reason alone: its mentioned_by comes from a separate
 //     scan of every body, so "--no-body reads no body" is NOT the rule — the
-//     key is absent exactly where body_text is.
+//     key is absent exactly where `body` is.
 //   - Never on taskView: brief's picks are open tasks.
 //
 // Its value is mentionRef, not a bare id like deps and epic: those repeat an id
@@ -89,7 +98,7 @@ type taskView struct {
 // appends, and every key before it keeps its place.
 type showTaskView struct {
 	core.Task
-	BodyText string `json:"body_text"`
+	Body string `json:"body"`
 	showFacts
 	HandedOnTo *mentionRef `json:"handed_on_to"`
 }
@@ -100,11 +109,11 @@ func handedOnRef(r *app.TaskRef) *mentionRef {
 	if r == nil {
 		return nil
 	}
-	return &mentionRef{ID: r.ID, Title: r.Title, Status: r.Status}
+	return &mentionRef{ID: r.ID, Title: r.Title, Lane: r.Lane}
 }
 
 // metaBacklinkView is `show --no-body --backlinks`: metadata plus mentioned_by,
-// with no body_text key at all (absent, not an empty placeholder).
+// with no `body` key at all (absent, not an empty placeholder).
 type metaBacklinkView struct {
 	core.Task
 	MentionedBy []mentionRef `json:"mentioned_by"`
@@ -112,9 +121,10 @@ type metaBacklinkView struct {
 }
 
 // metaView is `show --no-body`: the bare task plus the derived facts. It is
-// deliberately NOT a bare core.Task any more — the facts are what `ls --json`
-// puts on the same task, and the lean metadata read is exactly the one an agent
-// uses to decide what to pick up.
+// deliberately NOT a bare core.Task any more — actionable and blocked_by are
+// what `ls --json` puts on the same task, and the lean metadata read is exactly
+// the one an agent uses to decide what to pick up. `blocks` follows them: every
+// key of an `ls` row, in its order, then the one fact only `show` computes.
 type metaView struct {
 	core.Task
 	showFacts
@@ -122,9 +132,9 @@ type metaView struct {
 
 // showView picks the JSON shape for one `show` result. Body and backlinks are
 // each opt-in/out; an omitted facet means its key is absent, and with both off
-// the shape is the task plus its derived facts — key-for-key a `ls` element
-// (listItemView), which is what makes `show --no-body --json` a drop-in for the
-// row an agent would otherwise have re-fetched through `ls`.
+// the shape is the task plus its derived facts — every key of a `ls` element
+// (listItemView), then `blocks` — which is what makes `show --no-body --json` a
+// drop-in for the row an agent would otherwise have re-fetched through `ls`.
 func showView(it app.ShowItem, mentions []core.Task, noBody, backlinks bool) any {
 	switch {
 	case noBody && backlinks:
@@ -132,65 +142,28 @@ func showView(it app.ShowItem, mentions []core.Task, noBody, backlinks bool) any
 	case noBody:
 		return metaView{Task: it.Task, showFacts: factsOf(it)}
 	case backlinks:
-		return backlinkView{Task: it.Task, showFacts: factsOf(it), BodyText: it.Body, MentionedBy: toMentionRefs(mentions), HandedOnTo: handedOnRef(it.HandedOnTo)}
+		return backlinkView{Task: it.Task, showFacts: factsOf(it), Body: it.Body, MentionedBy: toMentionRefs(mentions), HandedOnTo: handedOnRef(it.HandedOnTo)}
 	default:
-		return showTaskView{Task: it.Task, showFacts: factsOf(it), BodyText: it.Body, HandedOnTo: handedOnRef(it.HandedOnTo)}
+		return showTaskView{Task: it.Task, showFacts: factsOf(it), Body: it.Body, HandedOnTo: handedOnRef(it.HandedOnTo)}
 	}
 }
 
-// emitShow renders `show` results in input order, each entry as the entity it
-// IS: a task's dashboard or a box's goal + roll-up (the very object `epic show`
-// prints). --ndjson is one entry per line at any arity; --json is ALWAYS an
-// array, one element per found id (a single id is a one-element array, an
-// all-miss batch prints []) — the always-array rule: `show <id>...` has array
-// cardinality by SIGNATURE, and the runtime argv length must not fork the
-// shape. A mixed batch's array is heterogeneous, which is what an id naming
-// its own entity kind implies; the human output separates detail blocks with a
-// --- line. mentions is non-nil only when --backlinks ran, aligned
-// index-for-index with entries; a box has no entry there, since [[id]] links
-// name tasks (core.LinkPattern is built from [ids].prefix).
-func emitShow(a *app.App, entries []app.ShowEntry, mentions [][]core.Task, noBody, backlinks bool) {
-	mentionsAt := func(i int) []core.Task {
-		if mentions == nil {
-			return nil
-		}
-		return mentions[i]
+// emitShowTask renders `show`'s one task: an OBJECT under --json, the same
+// object on one line under --ndjson, the detail block otherwise. `show <id>`
+// handles one thing by SIGNATURE, so it answers with one thing — the rule the
+// root help states, and the shape `epic show` (which emits a `show <epic>`
+// through emitEpicDetail) has always had. mentions is read only when
+// --backlinks ran.
+func emitShowTask(a *app.App, it *app.ShowItem, mentions []core.Task, noBody, backlinks bool) {
+	if jsonMode() {
+		emitObject(showView(*it, mentions, noBody, backlinks))
+		return
 	}
-	view := func(i int) any {
-		if e := entries[i].Epic; e != nil {
-			if noBody {
-				// --no-body OMITS the key, as it does for a task (showView drops
-				// to the bare core.Task) — not an empty string, which a consumer
-				// cannot tell from a box whose body really is empty.
-				return toEpicDetailView(a, e).meta()
-			}
-			return toEpicDetailView(a, e)
-		}
-		return showView(*entries[i].Task, mentionsAt(i), noBody, backlinks)
+	if backlinks {
+		printTaskDetailWithBacklinks(a, it, it.Body, mentions)
+		return
 	}
-	views := make([]any, 0, len(entries))
-	for i := range entries {
-		if e := entries[i].Epic; e != nil {
-			stageCycleNote(e)
-		}
-		views = append(views, view(i))
-	}
-	emitList(views, func() {
-		for i := range entries {
-			if i > 0 {
-				fmt.Fprintln(out, "---")
-			}
-			if e := entries[i].Epic; e != nil {
-				printEpicDetail(a, e)
-				continue
-			}
-			if backlinks {
-				printTaskDetailWithBacklinks(a, entries[i].Task, entries[i].Task.Body, mentionsAt(i))
-			} else {
-				printTaskDetail(a, entries[i].Task, entries[i].Task.Body)
-			}
-		}
-	})
+	printTaskDetail(a, it, it.Body)
 }
 
 // repeatAnchorNote names the series start beside the rule. Without it the rule
@@ -228,12 +201,12 @@ func dueDetail(a *app.App, t *core.Task) string {
 }
 
 // epicDetailLine renders the `epic:` value: the membership id followed by the
-// box's title, so reading one task no longer means a second `epic show` to learn
-// which box "e-k3m9" is (t-3acv; six drill runs and an independent refutation
-// agent each stopped at the bare id). A CLOSED box is annotated, an open one is
+// epic's title, so reading one task no longer means a second `epic show` to learn
+// which epic "e-k3m9" is (t-3acv; six drill runs and an independent refutation
+// agent each stopped at the bare id). A CLOSED epic is annotated, an open one is
 // not — the dueDetail rule: spend the width on the abnormal state, since an open
-// box is what every filed task is supposed to have. ref is nil when the
-// membership names no box at all; the bare id is then the honest rendering, and
+// epic is what every filed task is supposed to have. ref is nil when the
+// membership names no epic at all; the bare id is then the honest rendering, and
 // lint's epic-missing is what calls it a defect.
 func epicDetailLine(id string, ref *app.EpicRef) string {
 	if ref == nil || ref.Title == "" {
@@ -246,18 +219,18 @@ func epicDetailLine(id string, ref *app.EpicRef) string {
 	return line
 }
 
-// anchorDetailLine renders the `anchor:` value: the box the due follows, its
+// anchorDetailLine renders the `follows:` value: the epic the due follows, its
 // title, its day, and the due as a D-N count against that day — the
 // derivation furrow never stores, computed here from due − anchor in the
-// board's calendar. ref is nil when the pointer names no box (the bare id,
-// lint's anchor-missing) and Date is "" when the box has no day (anchor-unset).
+// board's calendar. ref is nil when the pointer names no epic (the bare id,
+// lint's anchor-missing) and Date is "" when the epic has no day (anchor-unset).
 func anchorDetailLine(a *app.App, t *core.Task, ref *app.AnchorRef) string {
 	if ref == nil {
-		return t.Anchor
+		return t.Follows
 	}
-	line := epicDetailLine(t.Anchor, &ref.EpicRef)
+	line := epicDetailLine(t.Follows, &ref.EpicRef)
 	if ref.Date == "" {
-		return line + "  (no day set on the box)"
+		return line + "  (no day set on the epic)"
 	}
 	line += "  " + ref.Date
 	if t.Due != nil {
@@ -278,7 +251,7 @@ func anchorDetailLine(a *app.App, t *core.Task, ref *app.AnchorRef) string {
 func printTaskDetail(a *app.App, it *app.ShowItem, body string) {
 	t := &it.Task
 	fmt.Fprintf(out, "%s  %s\n", t.ID, t.Title)
-	fmt.Fprintf(out, "status:   %s\n", t.Status)
+	fmt.Fprintf(out, "lane:     %s\n", t.Lane)
 	if t.Epic != "" {
 		fmt.Fprintf(out, "epic:     %s\n", epicDetailLine(t.Epic, it.EpicRef))
 	}
@@ -298,6 +271,15 @@ func printTaskDetail(a *app.App, it *app.ShowItem, body string) {
 	if len(t.Repos) > 0 {
 		fmt.Fprintf(out, "repos:    %s\n", strings.Join(t.Repos, ", "))
 	}
+	if t.AssigneeRepo != "" {
+		fmt.Fprintf(out, "assignee-repo: %s\n", t.AssigneeRepo)
+	}
+	if c := t.Claim; c != nil {
+		// The deadline is in the board's calendar, as `claim` printed it when it
+		// was taken: several sessions on several machines read this line, and
+		// they should read the same one.
+		fmt.Fprintf(out, "claim:    %s, %s (until %s)\n", c.By, claimLeft(c.Until.Sub(a.Clock.Now())), calendarTime(a, c.Until))
+	}
 	if len(t.Deps) > 0 {
 		// The tally is the checklist's (t-c7kw): a derived N/M a reader would
 		// otherwise compute by eye, and here it IS the question — all deps done
@@ -306,10 +288,9 @@ func printTaskDetail(a *app.App, it *app.ShowItem, body string) {
 		// cannot disagree with `ls`, `next`, `--tree` or `brief` about what is
 		// in the way.
 		//
-		// The rows go through printTaskRefs — `dep --list`'s OWN renderer, not a
-		// copy of it. Two functions drawing one edge shape is how the two reads
-		// would drift apart again, which is the defect this closes; a dangling
-		// id therefore keeps that renderer's `[?]` too.
+		// The rows go through printTaskRefs and taskRefRow, the blocks block's
+		// own row shape: two functions drawing one edge is how the two
+		// directions would drift apart; a dangling id keeps its `[?]`.
 		// The word is the board's DONE LANE, not the literal "done": a board
 		// that renamed it (`[lanes] done = "shipped"`) printed `1/2 done` above
 		// a `[shipped]` row — measured. stateGlyph reads Cfg.DoneLane for the
@@ -318,11 +299,18 @@ func printTaskDetail(a *app.App, it *app.ShowItem, body string) {
 		fmt.Fprintf(out, "deps:     %d/%d %s\n", len(t.Deps)-len(it.BlockedBy), len(t.Deps), a.Cfg.DoneLane)
 		printTaskRefs(it.Deps)
 	}
+	if len(it.Blocks) > 0 {
+		// The reverse edge, in the deps block's own row shape: the tasks
+		// waiting on this one, each ending with what THIS task's close does
+		// to it. Absent when nothing waits, as `deps:` is.
+		fmt.Fprintf(out, "blocks:   %d\n", len(it.Blocks))
+		printBlocks(t.ID, t.Lane == a.Cfg.DoneLane, it.Blocks, a.Cfg.Terminal, a.Cfg.DoneLane)
+	}
 	if len(t.Refs) > 0 {
 		fmt.Fprintf(out, "refs:     %s\n", strings.Join(t.Refs, ", "))
 	}
-	// The tally leads the items: "which of twelve boxes are ticked" is what a
-	// closer asks, and counting boxes by eye is where three drill sessions on
+	// The tally leads the items: "which of twelve epics are ticked" is what a
+	// closer asks, and counting epics by eye is where three drill sessions on
 	// a hundred-task board stopped (t-c7kw). JSON carries the items; the
 	// count is derived, never stored.
 	if n := len(t.Checklist); n > 0 {
@@ -360,16 +348,13 @@ func printTaskDetail(a *app.App, it *app.ShowItem, body string) {
 	if d := dueDetail(a, t); d != "" {
 		fmt.Fprintf(out, "due:      %s\n", d)
 	}
-	if t.Anchor != "" {
-		fmt.Fprintf(out, "anchor:   %s\n", anchorDetailLine(a, t, it.AnchorRef))
+	if t.Follows != "" {
+		fmt.Fprintf(out, "follows:  %s\n", anchorDetailLine(a, t, it.AnchorRef))
 	}
 	fmt.Fprintf(out, "created:  %s\n", humanTime(t.Created))
 	fmt.Fprintf(out, "updated:  %s\n", humanTime(t.Updated))
 	if t.Closed != nil {
 		fmt.Fprintf(out, "closed:   %s\n", humanTime(*t.Closed))
-	}
-	if t.Reviewed != nil {
-		fmt.Fprintf(out, "reviewed: %s\n", humanTime(*t.Reviewed))
 	}
 	if strings.TrimSpace(body) != "" {
 		fmt.Fprintf(out, "\n%s\n", strings.TrimRight(body, "\n"))
@@ -378,12 +363,12 @@ func printTaskDetail(a *app.App, it *app.ShowItem, body string) {
 
 // mentionRef is a task named by a relation read off bodies — one entry of
 // `show --backlinks`' mentioned_by, and handed_on_to's value: the referencing
-// task trimmed to what an agent needs to act (id, title, status) without a
+// task trimmed to what an agent needs to act (id, title, lane) without a
 // second lookup.
 type mentionRef struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Lane  string `json:"lane"`
 }
 
 // backlinkView is the JSON shape for `show --backlinks`: the task, its body, and
@@ -391,18 +376,18 @@ type mentionRef struct {
 // "nobody mentions this" result is [] rather than a missing key.
 type backlinkView struct {
 	core.Task
-	BodyText    string       `json:"body_text"`
+	Body        string       `json:"body"`
 	MentionedBy []mentionRef `json:"mentioned_by"`
 	showFacts
 	HandedOnTo *mentionRef `json:"handed_on_to"`
 }
 
-// toMentionRefs trims mentioning tasks to the id/title/status an agent needs
+// toMentionRefs trims mentioning tasks to the id/title/lane an agent needs
 // to act without a second lookup. Always a non-nil slice ([] never null).
 func toMentionRefs(mentions []core.Task) []mentionRef {
 	refs := make([]mentionRef, 0, len(mentions))
 	for _, m := range mentions {
-		refs = append(refs, mentionRef{ID: m.ID, Title: m.Title, Status: m.Status})
+		refs = append(refs, mentionRef{ID: m.ID, Title: m.Title, Lane: m.Lane})
 	}
 	return refs
 }

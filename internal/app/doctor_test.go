@@ -418,6 +418,42 @@ func TestDoctorGitAheadBehind(t *testing.T) {
 	}
 }
 
+// A board whose repo has not been pushed yet — no commits, or a clone of an
+// empty remote — has no upstream. Doctor compared against `@{u}` without
+// asking whether there was a commit, git answered in a wording that was not
+// classified, and the column said `unavailable`: "git could not be probed",
+// for a board that is merely new (t-g0s9).
+func TestDoctorGitNotPushedYetIsNoUpstreamNotUnavailable(t *testing.T) {
+	git := gittest.GitOrSkip(t)
+	origin := t.TempDir()
+	gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
+	for _, c := range []struct {
+		name  string
+		setup func(dir string)
+	}{
+		{"git init, no commit", func(dir string) { gittest.RunGit(t, git, dir, "init", "-q", "-b", "main") }},
+		{"a clone of an empty remote", func(dir string) { gittest.RunGit(t, git, filepath.Dir(dir), "clone", "-q", origin, dir) }},
+		{"a clone of an empty remote with a commit", func(dir string) {
+			gittest.RunGit(t, git, filepath.Dir(dir), "clone", "-q", origin, dir)
+			gittest.RunGit(t, git, dir, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "first")
+		}},
+	} {
+		dir := filepath.Join(t.TempDir(), "board")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.setup(dir)
+		if _, err := Init(dir); err != nil {
+			t.Fatal(err)
+		}
+		testutil.UserConfig(t, testutil.BoardEntry(filepath.Join(dir, DirName), "auto", filepath.Dir(dir)))
+		r := mustDoctor(t, "")
+		if len(r.Boards) != 1 || r.Boards[0].Git.State != GitNoUpstream {
+			t.Errorf("%s: git = %+v, want state %q", c.name, r.Boards, GitNoUpstream)
+		}
+	}
+}
+
 // The board the invocation actually resolves to — FURROW_DIR, or a repo-local
 // .furrow at cwd — is probed FIRST, whether or not a [[board]] names it, and
 // its findings carry ITS path. Doctor used to enumerate the user config's
@@ -454,4 +490,75 @@ func TestDoctorProbesTheResolvedBoardFirst(t *testing.T) {
 	if len(findProblems(r, "schema-outdated")) != 0 {
 		t.Errorf("a current board must not warn schema-outdated: %+v", r.Problems)
 	}
+}
+
+// t-nkeh (A8): a machine with no [[board]] is a problem only for a directory
+// the walk does not answer. Where the cwd resolves by its own .furrow or by a
+// pointer — the README's Quickstart board — the same fact is info and the
+// machine is healthy; the finding keeps its code and no longer hands out the
+// central-board fix as if something were broken.
+func TestDoctorNoBoardsIsInfoWhereTheWalkAnswers(t *testing.T) {
+	t.Setenv(EnvDir, "")
+	t.Setenv(EnvBoard, "")
+	testutil.ConfigHome(t)
+	repo := filepath.Join(t.TempDir(), "app")
+	store := mustInitBoard(t, repo)
+
+	check := func(t *testing.T, r *DoctorReport, source string) {
+		t.Helper()
+		hits := findProblems(r, "no-boards")
+		if len(hits) != 1 {
+			t.Fatalf("want one no-boards finding, got %+v", r.Problems)
+		}
+		p := r.Problems[hits[0]]
+		if p.Severity != SevInfo || !r.Healthy {
+			t.Errorf("no-boards must be info and the report healthy: healthy=%v %+v", r.Healthy, p)
+		}
+		if !strings.Contains(p.Msg, store) || !strings.Contains(p.Msg, "("+source+")") || strings.Contains(p.Msg, "run `furrow config init`") {
+			t.Errorf("the note must name what resolved here and prescribe nothing: %s", p.Msg)
+		}
+	}
+	t.Run("local", func(t *testing.T) { check(t, mustDoctor(t, repo), SourceLocal) })
+	t.Run("a subdirectory", func(t *testing.T) {
+		sub := filepath.Join(repo, "pkg")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		check(t, mustDoctor(t, sub), SourceLocal)
+	})
+	t.Run("pointer", func(t *testing.T) {
+		sib := filepath.Join(filepath.Dir(repo), "sib")
+		if err := os.MkdirAll(sib, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sib, PointerName), []byte("board = \""+store+"\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		check(t, mustDoctor(t, sib), SourcePointer)
+	})
+	t.Run("an asserted dir that resolves nowhere: the missing [[board]] is its cause, a warn", func(t *testing.T) {
+		r := mustDoctor(t, repo, t.TempDir())
+		hits := findProblems(r, "no-boards")
+		if r.Healthy || len(findProblems(r, "dir-unresolved")) != 1 || len(hits) != 1 || r.Problems[hits[0]].Severity != core.SevWarn {
+			t.Errorf("want dir-unresolved beside a warn no-boards: %+v", r.Problems)
+		}
+	})
+	t.Run("an asserted dir that resolves by its pointer: still info", func(t *testing.T) {
+		check(t, mustDoctor(t, repo, filepath.Join(filepath.Dir(repo), "sib")), SourceLocal)
+	})
+	t.Run("nothing resolves the cwd: still a warn", func(t *testing.T) {
+		r := mustDoctor(t, t.TempDir())
+		hits := findProblems(r, "no-boards")
+		if len(hits) != 1 || r.Problems[hits[0]].Severity != core.SevWarn || r.Healthy {
+			t.Errorf("a cwd with no board keeps the warn: %+v", r.Problems)
+		}
+	})
+	t.Run("FURROW_DIR answers one invocation, not the directory: still a warn", func(t *testing.T) {
+		t.Setenv(EnvDir, store)
+		r := mustDoctor(t, repo)
+		hits := findProblems(r, "no-boards")
+		if len(hits) != 1 || r.Problems[hits[0]].Severity != core.SevWarn {
+			t.Errorf("FURROW_DIR does not make the directory resolve: %+v", r.Problems)
+		}
+	})
 }

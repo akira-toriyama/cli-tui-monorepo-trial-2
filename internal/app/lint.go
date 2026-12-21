@@ -37,8 +37,8 @@ func liveSeries(t *core.Task) bool { return t.Repeat != "" && t.Closed == nil }
 
 // LintErrorSummary counts lint ERRORS by code — the terse ride-along `furrow
 // sync` prints beside its revisit summary. Warnings are deliberately excluded:
-// the sync line exists so an error (a state someone must fix, e.g.
-// epic-required after a migration) surfaces in the loop that always runs, and
+// the sync line exists so an error (a state someone must fix, e.g. a
+// dep-cycle a merge produced) surfaces in the loop that always runs, and
 // folding warnings in would train the reader to ignore the line.
 type LintErrorSummary struct {
 	Errors int            `json:"errors"`
@@ -86,14 +86,11 @@ func lintErrorSummary(ps []core.Problem) LintErrorSummary {
 // named sweep per file kind, stitched here in dependency order: the store shape
 // yields the live id set the body scan resolves links against.
 //
-// extra are findings the caller owns (the CLI's alias-shadow rows need the
-// cobra tree, which this layer never sees); they are leveled, filtered and
-// sorted with the rest, so every consumer reads one list. Board policy is
-// applied HERE and nowhere later: [lint.severity] re-levels, then
+// Board policy is applied HERE and nowhere later: [lint.severity] re-levels, then
 // [lint].ignore_codes drops — so `furrow lint`'s exit code and the sync/brief
 // ride-along count (LintErrorCounts) cannot disagree about an ignored error,
 // which they did while the CLI alone applied ignore_codes.
-func (a *App) Lint(extra ...core.Problem) ([]core.Problem, error) {
+func (a *App) Lint() ([]core.Problem, error) {
 	idx, err := a.Store.Load()
 	if err != nil {
 		return nil, err
@@ -102,45 +99,17 @@ func (a *App) Lint(extra ...core.Problem) ([]core.Problem, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.lintIn(idx, epics, extra...)
+	return a.lintIn(idx, epics)
 }
 
 // lintIn is Lint over a snapshot the caller already holds.
-func (a *App) lintIn(idx *core.Index, epics []core.Epic, extra ...core.Problem) ([]core.Problem, error) {
+func (a *App) lintIn(idx *core.Index, epics []core.Epic) ([]core.Problem, error) {
 	ps := a.lintIndex(idx, epics)
 	arcPs, err := a.lintArchive(idx)
 	if err != nil {
 		return nil, err
 	}
 	ps = append(ps, arcPs...)
-
-	// Provenance ([lint].provenance_markers, OFF by default): warn on an open,
-	// non-terminal task whose body carries none of the board's provenance
-	// markers. The rule exists because a tracker entry is read as FACT by every
-	// later session — a 2026-07-26 sweep task-ified 7 single-source observations
-	// unrefuted, and a later refutation pass killed 6 of 11 — and prose rules
-	// alone demonstrably do not stop it. The check only pressures the writer to
-	// state "where this came from / how it was verified"; it cannot judge
-	// correctness. The marker VOCABULARY is the operator's (a board convention,
-	// set in the board's own config so it syncs), never furrow's: shipping
-	// default wording would bless one language and one house style.
-	if len(a.Cfg.LintProvenanceMarkers) > 0 {
-		for i := range idx.Tasks {
-			t := &idx.Tasks[i]
-			if a.Cfg.IsTerminal(t.Status) {
-				continue
-			}
-			body, err := a.Store.LoadBody(t.ID)
-			if err != nil {
-				return nil, err
-			}
-			if !containsAnyFold(body, a.Cfg.LintProvenanceMarkers) {
-				ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "provenance-missing", ID: t.ID,
-					Msg: fmt.Sprintf("body records no provenance (none of the [lint].provenance_markers: %s) — say where this came from and how it was verified, e.g. `furrow note %s \"...\"`",
-						strings.Join(a.Cfg.LintProvenanceMarkers, ", "), t.ID)})
-			}
-		}
-	}
 
 	rps, err := a.lintRecordKeys()
 	if err != nil {
@@ -168,31 +137,6 @@ func (a *App) lintIn(idx *core.Index, epics []core.Epic, extra ...core.Problem) 
 
 	ps = append(ps, a.lintConfigProblems()...)
 
-	// A board still on an older layout than this binary is read-only (every write
-	// hits the store's gate). Warn, don't error: that state is the legitimate
-	// middle of a flag day, and erroring would red every repo's board-lint CI for
-	// the whole window. The write gate is already the hard stop — this is just the
-	// thing that makes the state visible before someone runs into it.
-	//
-	// Each store is judged on its own (the archive carries its own meta.json),
-	// and the finding names WHICH one: id `meta` is the board, `archive` its
-	// archive store — one row said "board is schema v3" for either, and an
-	// archive that fell behind read as the whole board being read-only
-	// (t-rns9). An unstamped but EMPTY store is version 0 yet writable, which
-	// Writable already knows.
-	for _, s := range a.boardStores() {
-		if s.Err != nil || s.Version > core.SchemaVersion || s.Store.Writable() == nil {
-			continue
-		}
-		id, what := "meta", "board"
-		if s.Store != a.Store {
-			id, what = "archive", "archive store"
-		}
-		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "schema-outdated", ID: id,
-			Msg: fmt.Sprintf("%s is schema v%d; this furrow writes v%d — writes are refused until `furrow upgrade` runs (a flag day: bump every pinned caller FIRST)", what, s.Version, core.SchemaVersion)})
-	}
-
-	ps = append(ps, extra...)
 	// [lint.severity] board policy, applied BEFORE the sort so the ordering (and
 	// every consumer — the exit code, LintErrorCounts' sync line, --severity)
 	// sees the effective level, never the shipped one.
@@ -210,7 +154,7 @@ func (a *App) lintIn(idx *core.Index, epics []core.Epic, extra ...core.Problem) 
 	return ps, nil
 }
 
-// lintIndex is every rule Lint derives from the task shards, the boxes and the
+// lintIndex is every rule Lint derives from the task shards, the epics and the
 // loaded config alone — no body, record or file read, and no config clamp
 // (those describe the config, not the board). It is split out so NewLintErrors
 // can run exactly these rules over the board before and after a write: a new
@@ -229,18 +173,17 @@ func (a *App) lintIndex(idx *core.Index, epics []core.Epic) []core.Problem {
 	// two half-edges on separate shards can slip one in silently (the tasks then
 	// wait on each other forever and never surface in `next`). lint is the backstop.
 	ps = append(ps, core.CycleProblems(idx)...)
-	// The epic rules need a SECOND store read (the boxes), which is why they are
+	// The epic rules need a SECOND store read (the epics), which is why they are
 	// their own entry point rather than another Validate parameter — Validate's
 	// contract is "everything derivable from the Index alone".
-	ps = append(ps, core.EpicProblems(idx, epics, a.Cfg.Terminal, a.Cfg.EpicIDPattern())...)
+	ps = append(ps, core.EpicProblems(idx, epics, a.Cfg.Terminal, a.Cfg.EpicIDPattern(), a.Cfg.LintEpicRequired)...)
 	// The anchor pair's integrity (anchor-*): every state here is one the
 	// write paths refuse, so a finding is a hand-edit or a merge — and the two
 	// a move would refuse on (undated, repeating) are named here first.
 	ps = append(ps, core.AnchorProblems(idx, epics, a.Cfg.DoneLane)...)
-	for _, e := range epics {
-		if p, ok := unknownKeyProblem(e.ID, "epic shard "+core.EpicPath(e.ID), e.ExtraKeys()); ok {
-			ps = append(ps, p)
-		}
+	for i := range epics {
+		e := &epics[i]
+		ps = append(ps, parkedKeyProblems(e.ID, "epic shard "+core.EpicPath(e.ID), e.ExtraKeys(), e.V12Keys())...)
 	}
 
 	// One pass over the task shards: collect the done set and flag per-shard
@@ -248,7 +191,7 @@ func (a *App) lintIndex(idx *core.Index, epics []core.Epic) []core.Problem {
 	doneIDs := map[string]bool{}
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if t.Status == a.Cfg.DoneLane {
+		if t.Lane == a.Cfg.DoneLane {
 			doneIDs[t.ID] = true
 		}
 		ps = append(ps, a.lintTaskShard(t)...)
@@ -256,7 +199,7 @@ func (a *App) lintIndex(idx *core.Index, epics []core.Epic) []core.Problem {
 	ps = append(ps, a.lintRepoLabels(idx)...)
 	// Reconcile gaps (warn): a task revisit reads whose done dependency closed
 	// after the task was last touched. This is the always-on (hook/CI) twin of
-	// the `dep_done` revisit signal, so a task whose dependency shipped never
+	// the `dep-done` revisit signal, so a task whose dependency shipped never
 	// silently keeps a body nobody re-read.
 	// It reads the lanes revisit reads (revisitBlindLanes is the rest): a task
 	// parked in a [revisit].watch_lanes lane until its dep closes is told so
@@ -274,10 +217,10 @@ func (a *App) lintIndex(idx *core.Index, epics []core.Epic) []core.Problem {
 	}
 	ps = append(ps, core.ReadyBlockedProblems(idx, nextLanes, a.Cfg.Terminal, doneIDs)...)
 
-	// Due dates (due-overdue = ERROR, due-today = warn). Board-wide on purpose:
+	// Due dates (due-overdue and due-today, both warns). Board-wide on purpose:
 	// no epic scope and no `next` lane filter, because the work that carries a
 	// date is usually parked outside the focus — the case this exists for sat in
-	// `waiting`, under a box nobody had activated, where `next` could never have
+	// `waiting`, under an epic nobody had activated, where `next` could never have
 	// surfaced it. `brief` leads with the same set (App.Due), and both go through
 	// core.DueStateOf, so the session-start read and the checker cannot disagree
 	// about the day boundary or the skipped lanes.
@@ -297,22 +240,19 @@ func (a *App) lintIndex(idx *core.Index, epics []core.Epic) []core.Problem {
 // blank set entry, the done-lane and repeat-rule invariants). No cross-task
 // rule belongs here — those read the index and sit in lintIndex.
 func (a *App) lintTaskShard(t *core.Task) []core.Problem {
-	var ps []core.Problem
-	if p, ok := unknownKeyProblem(t.ID, "task shard "+core.TaskPath(t.ID), t.ExtraKeys()); ok {
-		ps = append(ps, p)
-	}
+	ps := parkedKeyProblems(t.ID, "task shard "+core.TaskPath(t.ID), t.ExtraKeys(), t.V12Keys())
 	// A title with an interior control character (newline/tab/…) injects
 	// structure into the body's "# " heading and splits table rows. Add and
-	// retitle now normalize it, but a bulk import or a hand-edited shard can
-	// still slip one in — flag it (a `furrow retitle` normalizes it away).
+	// `set --title` now normalize it, but a bulk import or a hand-edited shard can
+	// still slip one in — flag it (a `furrow set --title` normalizes it away).
 	if core.TitleHasControl(t.Title) {
-		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "control-char", ID: t.ID, Msg: "title contains a control character (newline/tab/etc.); `furrow retitle` will normalize it"})
+		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "control-char", ID: t.ID, Msg: "title contains a control character (newline/tab/etc.); `furrow set <id> --title` will normalize it"})
 	}
 	// A blank entry in a set-valued field. Every mutating flag now refuses one
 	// (requireNonBlank), so a new one cannot be created — but an older binary
 	// wrote them freely (`set --add-label ""`, and any CSV trailing comma), and
 	// a blank sorts FIRST, so it leads every rendered label list. This is the
-	// backstop for what is already on disk; `furrow label <id> --rm ""`
+	// backstop for what is already on disk; `furrow set <id> --rm-label ""`
 	// cannot clear it (that is now exit 2), so the message names the fix.
 	for _, f := range []struct {
 		field string
@@ -322,7 +262,7 @@ func (a *App) lintTaskShard(t *core.Task) []core.Problem {
 			ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "blank-entry", ID: t.ID, Msg: "an empty string in " + f.field + " (written before blanks were refused); remove it from the shard by hand"})
 		}
 	}
-	if t.Status == a.Cfg.DoneLane {
+	if t.Lane == a.Cfg.DoneLane {
 		// A done task with no closed timestamp is a zombie: `archive` skips it
 		// forever and its close date is lost. New ones can't be created (Add
 		// stamps, Move backfills); this catches pre-fix or hand-edited leaks.
@@ -337,7 +277,7 @@ func (a *App) lintTaskShard(t *core.Task) []core.Problem {
 		// good. And countRepeating counts open carriers only, so this task stops
 		// answering for repeat-no-timezone — one hand-edit turns an ERROR the
 		// board already had OFF. Every write path refuses the state (Set's
-		// end-state invariant, `add -s done --repeat`, planRepeat's consume), so
+		// end-state invariant, `add --lane done --repeat`, planRepeat's consume), so
 		// only a shard furrow did not write can be here.
 		if t.Repeat != "" {
 			ps = append(ps, core.Problem{Severity: core.SevError, Code: "repeat-on-closed", ID: t.ID,
@@ -389,7 +329,7 @@ func (a *App) lintRepoLabels(idx *core.Index) []core.Problem {
 		for _, l := range t.Labels {
 			if len(core.RepoMatches(l, universe)) > 0 {
 				ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "repo-as-label", ID: t.ID,
-					Msg: fmt.Sprintf("label %q names a repo — repos are first-class, not tags (`furrow repo %s --add %s` then `furrow label %s --rm %s`)", l, t.ID, l, t.ID, l)})
+					Msg: fmt.Sprintf("label %q names a repo — repos are first-class, not tags (`furrow set %s --add-repo %s --rm-label %s`)", l, t.ID, l, l)})
 			}
 		}
 	}
@@ -414,12 +354,12 @@ type LintFilter struct {
 	Severity     string
 }
 
-// LintFiltered runs Lint with extra and narrows the result to f. hasErrors is
+// LintFiltered runs Lint and narrows the result to f. hasErrors is
 // the exit-code decision, judged AFTER the filter: a problem filtered out is
 // as if lint never found it, so excluding the last error exits 0 and
 // --severity warn always does.
-func (a *App) LintFiltered(f LintFilter, extra ...core.Problem) (ps []core.Problem, hasErrors bool, err error) {
-	ps, err = a.Lint(extra...)
+func (a *App) LintFiltered(f LintFilter) (ps []core.Problem, hasErrors bool, err error) {
+	ps, err = a.Lint()
 	if err != nil {
 		return nil, false, err
 	}
@@ -427,25 +367,16 @@ func (a *App) LintFiltered(f LintFilter, extra ...core.Problem) (ps []core.Probl
 	return ps, core.HasErrors(ps), nil
 }
 
-// lintRecordKeys is the unknown-key sweep over the OTHER two machine-written
-// file kinds (the task shards are swept in Lint's task pass). The passthrough
-// parks unknown keys in repo review shards and meta.json too, and their
-// published schemas had to flip to additionalProperties:true along with the
-// task shard's — which removed the only thing that ever rejected a typo in
-// them. Without this sweep, a fat-fingered key in a repo shard or in meta.json
-// would be preserved forever and reported by NOTHING: a detection regression
-// hiding inside a data-preservation fix.
+// lintRecordKeys is the unknown-key sweep over meta.json (the task shards are
+// swept in Lint's task pass, the epic shards in its epic pass). The
+// passthrough parks unknown keys in meta.json too, and its published schema
+// had to flip to additionalProperties:true along with the task shard's —
+// which removed the only thing that ever rejected a typo in it. Without this
+// sweep, a fat-fingered key in meta.json would be preserved forever and
+// reported by NOTHING: a detection regression hiding inside a
+// data-preservation fix.
 func (a *App) lintRecordKeys() ([]core.Problem, error) {
 	var ps []core.Problem
-	repos, err := a.Store.ListRepos()
-	if err != nil {
-		return nil, err
-	}
-	for i := range repos {
-		if p, ok := unknownKeyProblem(repos[i].Repo, "repo review shard "+core.RepoRecordPath(repos[i].Repo), repos[i].ExtraKeys()); ok {
-			ps = append(ps, p)
-		}
-	}
 	meta, err := a.Store.LoadMeta()
 	if err != nil {
 		return nil, err
@@ -453,7 +384,11 @@ func (a *App) lintRecordKeys() ([]core.Problem, error) {
 	if p, ok := unknownKeyProblem("meta", "meta.json", meta.ExtraKeys()); ok {
 		ps = append(ps, p)
 	}
-	return ps, nil
+	retired, err := retiredShardProblems(a.Store, "")
+	if err != nil {
+		return nil, err
+	}
+	return append(ps, retired...), nil
 }
 
 // lintStoreShape checks {tasks/, epics/} <-> bodies/ 1:1 + shard filename/id
@@ -491,8 +426,8 @@ func (a *App) lintStoreShape(idx *core.Index, epics []core.Epic) ([]core.Problem
 		}
 	}
 	// Epics share bodies/ with the tasks (ids are prefix-disjoint), so the same
-	// 1:1 contract holds: every epic owns a body (EpicAdd seeds one, the v6
-	// migration renames or seeds one), and an epic's body is nobody's orphan.
+	// 1:1 contract holds: every epic owns a body (EpicAdd seeds one), and an
+	// epic's body is nobody's orphan.
 	hasEpic := map[string]bool{}
 	for i := range epics {
 		hasEpic[epics[i].ID] = true
@@ -824,14 +759,6 @@ func (a *App) lintBoardRules(idx *core.Index) []core.Problem {
 			ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "archive-backlog", ID: "archive", Msg: fmt.Sprintf("%d done task(s) closed over %dd ago are ready to archive (>= [lint].archive_done=%d) — run `furrow archive --yes`", n, a.Cfg.ArchiveOlderThanDays, a.Cfg.LintArchiveDone)})
 		}
 	}
-
-	if a.Cfg.LabelsRequired {
-		for _, t := range idx.Tasks {
-			if len(t.Labels) == 0 {
-				ps = append(ps, core.Problem{Severity: core.SevError, Code: "label-required", ID: t.ID, Msg: "task has no label ([labels].required)"})
-			}
-		}
-	}
 	return ps
 }
 
@@ -883,19 +810,17 @@ const updatedSkewTolerance = time.Hour
 // lintHygieneProblems collects the board-hygiene findings that came out of
 // operating boards by hand (projects t-chad): states no invariant forbids but
 // that a periodic tidy pass kept re-finding. All warns — hygiene is advisory —
-// and the two config-driven ones ship OFF, for two different reasons.
-// title-scope-marker is off because its WORDS are a board's convention: furrow
-// has no idea what "残り:" means until a board says so (the provenance_markers
-// stance). stale-inbox is not a convention — the board supplies only a number
-// of days, and the meaning rides on a role furrow itself defines, the default
-// lane `add` files into — and is off because no number of days is right for
-// every board.
+// and the config-driven one ships OFF. stale-inbox is not a board's
+// convention — the board supplies only a number of days, and the meaning
+// rides on a role furrow itself defines, the default lane `add` files into —
+// and is off because no number of days is right for every board. A rule whose
+// WORDS are a board's own does not belong here at all (core.lintCodes).
 func (a *App) lintHygieneProblems(idx *core.Index) []core.Problem {
 	var ps []core.Problem
 
 	// updated-in-future: a hand-edited `updated` ahead of the clock (a 2099
 	// stamp was measured) is invisible to every reader of that clock —
-	// is:stale never fires, `ls --since` always does, revisit's stale never
+	// is:stale never fires, `-q 'updated:>=…'` always does, revisit's stale never
 	// nudges — and the next ordinary write silently rewinds it. A little skew
 	// between two machines' clocks is not a finding; an hour is (t-awr6).
 	now := a.Clock.Now()
@@ -903,7 +828,7 @@ func (a *App) lintHygieneProblems(idx *core.Index) []core.Problem {
 		t := &idx.Tasks[i]
 		if t.Updated.After(now.Add(updatedSkewTolerance)) {
 			ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "updated-in-future", ID: t.ID,
-				Msg: fmt.Sprintf("updated %s is ahead of the clock (now %s) — is:stale, `ls --since` and revisit's stale read that stamp; any write (`furrow note %s`) re-stamps it",
+				Msg: fmt.Sprintf("updated %s is ahead of the clock (now %s) — is:stale, `-q updated:` and revisit's stale read that stamp; any write (`furrow note %s`) re-stamps it",
 					t.Updated.UTC().Format(core.TimeLayout), now.UTC().Format(core.TimeLayout), t.ID)})
 		}
 	}
@@ -911,33 +836,12 @@ func (a *App) lintHygieneProblems(idx *core.Index) []core.Problem {
 	// priority-duplicate: two open tasks in one lane with one priority have no
 	// order — `ls` sorts lane, priority, then id, so the tie reads as neither
 	// creation nor intent — and nothing but a hand edit produces it (add
-	// appends past the lane's max, reorder respaces). One finding per tie,
-	// on the lowest id, naming the rest; the remedy is reorder (t-awr6).
+	// appends past the lane's max, a relative placement respaces). One finding per tie,
+	// on the lowest id, naming the rest; the remedy is `set --before` (t-awr6).
 	for _, tie := range priorityTies(idx) {
 		ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "priority-duplicate", ID: tie.ids[0],
-			Msg: fmt.Sprintf("priority %d in lane %q is shared with %s, so their order is undefined — `furrow reorder %s --before <ref>` (or --after) places them",
+			Msg: fmt.Sprintf("priority %d in lane %q is shared with %s, so their order is undefined — `furrow set %s --before <ref>` (or --after) places them",
 				tie.prio, tie.lane, strings.Join(tie.ids[1:], ", "), tie.ids[0])})
-	}
-
-	// title-scope-marker ([lint].title_scope_markers, OFF by default): a title
-	// carrying the board's "scope narrowed in place" idiom — "fix X (残り: docs
-	// only)" — is a task whose remainder should be split out or retired, not
-	// annotated further. Title-only and case-insensitive (search's matcher), on
-	// open, non-terminal tasks: a parked or finished task's title is history.
-	if len(a.Cfg.LintTitleScopeMarkers) > 0 {
-		for i := range idx.Tasks {
-			t := &idx.Tasks[i]
-			if a.Cfg.IsTerminal(t.Status) || t.Closed != nil {
-				continue
-			}
-			for _, m := range a.Cfg.LintTitleScopeMarkers {
-				if core.ContainsFold(t.Title, m) {
-					ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "title-scope-marker", ID: t.ID,
-						Msg: fmt.Sprintf("title carries the scope-narrowing marker %q — the remainder deserves its own task (or this one is done): split it out, then `furrow retitle %s` to the real scope", m, t.ID)})
-					break
-				}
-			}
-		}
 	}
 
 	// stale-inbox ([lint].stale_inbox_days, OFF by default): the DEFAULT lane
@@ -953,19 +857,19 @@ func (a *App) lintHygieneProblems(idx *core.Index) []core.Problem {
 		cutoff := a.Clock.Now().AddDate(0, 0, -a.Cfg.LintStaleInboxDays)
 		for i := range idx.Tasks {
 			t := &idx.Tasks[i]
-			if t.Status != a.Cfg.DefaultLane || t.Closed != nil {
+			if t.Lane != a.Cfg.DefaultLane || t.Closed != nil {
 				continue
 			}
 			if t.Updated.Before(cutoff) {
 				ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "stale-inbox", ID: t.ID,
-					Msg: fmt.Sprintf("sat in the intake lane %q for over %dd without an update — triage it (`furrow set %s -s <lane>`, value/effort, an epic) or park it",
+					Msg: fmt.Sprintf("sat in the intake lane %q for over %dd without an update — triage it (`furrow set %s --lane <lane>`, value/effort, an epic) or park it",
 						a.Cfg.DefaultLane, a.Cfg.LintStaleInboxDays, t.ID)})
 			}
 		}
 	}
 
-	// done-draft (always on, but only once the board USES the repo dimension —
-	// the epic-required participation pattern): a done-lane task with no repo is
+	// done-draft (always on, but only once the board USES the repo dimension):
+	// a done-lane task with no repo is
 	// invisible to every repo-scoped read and mute on "which repo was this
 	// for", exactly when it has become a record. DONE lane only, deliberately
 	// narrower than "terminal": an icebox draft is a normal parked idea (the
@@ -975,9 +879,9 @@ func (a *App) lintHygieneProblems(idx *core.Index) []core.Problem {
 	if len(repoUniverse(idx, a.BoardRepos)) > 0 {
 		for i := range idx.Tasks {
 			t := &idx.Tasks[i]
-			if t.Status == a.Cfg.DoneLane && len(t.Repos) == 0 {
+			if t.Lane == a.Cfg.DoneLane && len(t.Repos) == 0 {
 				ps = append(ps, core.Problem{Severity: core.SevWarn, Code: "done-draft", ID: t.ID,
-					Msg: fmt.Sprintf("task is done but attached to no repo — hidden from every repo-scoped read; `furrow repo %s --add <owner/repo>`, or archive it if the gap is deliberate", t.ID)})
+					Msg: fmt.Sprintf("task is done but attached to no repo — hidden from every repo-scoped read; `furrow set %s --add-repo <owner/repo>`, or archive it if the gap is deliberate", t.ID)})
 			}
 		}
 	}
@@ -988,8 +892,7 @@ func (a *App) lintHygieneProblems(idx *core.Index) []core.Problem {
 // lint code — the validated map core.ApplySeverity consumes. Levels were
 // already validated by the config loader (an invalid one clamped away with a
 // warning), so this only drops the dead codes that lintConfigProblems warns
-// about. Lint applies it to its own findings and to the caller's `extra` rows
-// (the CLI's alias-shadow ones) alike, so one map levels every list.
+// about.
 func (a *App) lintSeverityOverrides() map[string]string {
 	if len(a.Cfg.LintSeverity) == 0 {
 		return nil
@@ -1035,8 +938,9 @@ func (a *App) archivedIDs() ([]string, error) {
 // pair the archive's delete+add with the other side's edit and apply the
 // reopen onto the ARCHIVE copy — t-pmz8), and no read shows it until it is
 // brought back. The keys get the hot store's unknown-shard-key, file named
-// under archive/: upgrade sweeps this store and reports what it kept here, so
-// a lint blind to it left the one tool that prunes them unpointed (t-c6nn).
+// under archive/: upgrade raises this store and carries its unknown keys
+// through, so a lint blind to it left the one tool that prunes them unpointed
+// (t-c6nn).
 // Shard integrity gets the hot store's duplicate-id and shard-misnamed, file
 // named under archive/: every move between the stores refuses a duplicate in
 // either (raiseMoveRefusals), and that refusal sends the operator here to
@@ -1059,10 +963,8 @@ func (a *App) lintArchive(idx *core.Index) ([]core.Problem, error) {
 		return nil, err
 	}
 	var ps []core.Problem
-	parked := func(id, what string, keys []string) {
-		if p, ok := unknownKeyProblem(id, what, keys); ok {
-			ps = append(ps, p)
-		}
+	parked := func(id, what string, keys, v12 []string) {
+		ps = append(ps, parkedKeyProblems(id, what, keys, v12)...)
 	}
 	hot := make(map[string]*core.Task, len(idx.Tasks))
 	for i := range idx.Tasks {
@@ -1078,13 +980,13 @@ func (a *App) lintArchive(idx *core.Index) ([]core.Problem, error) {
 		if h := hot[t.ID]; h != nil && seen[t.ID] == 1 {
 			ps = append(ps, crossStoreDuplicate(h, t))
 		}
-		parked(t.ID, "task shard archive/"+core.TaskPath(t.ID), t.ExtraKeys())
-		if t.Status == a.Cfg.DoneLane {
+		parked(t.ID, "task shard archive/"+core.TaskPath(t.ID), t.ExtraKeys(), t.V12Keys())
+		if t.Lane == a.Cfg.DoneLane {
 			continue
 		}
-		msg := fmt.Sprintf("is in archive/ but in lane %q — an archive and a reopen crossed in a sync; `furrow unarchive %s` brings it back to the board, or `furrow unarchive %s` then `furrow done %s` if it is finished", t.Status, t.ID, t.ID, t.ID)
+		msg := fmt.Sprintf("is in archive/ but in lane %q — an archive and a reopen crossed in a sync; `furrow unarchive %s` brings it back to the board, or `furrow unarchive %s` then `furrow done %s` if it is finished", t.Lane, t.ID, t.ID, t.ID)
 		if h := hot[t.ID]; h != nil && !core.SameTask(h, t) { // unarchive refuses it until then (refuseIDClash)
-			msg = fmt.Sprintf("is in archive/ but in lane %q, and the board holds a different task under the id — repair the duplicate-id first, then unarchive the open task under the id it keeps", t.Status)
+			msg = fmt.Sprintf("is in archive/ but in lane %q, and the board holds a different task under the id — repair the duplicate-id first, then unarchive the open task under the id it keeps", t.Lane)
 		}
 		ps = append(ps, core.Problem{Severity: core.SevError, Code: "archived-not-done", ID: t.ID, Msg: msg})
 	}
@@ -1102,21 +1004,18 @@ func (a *App) lintArchive(idx *core.Index) ([]core.Problem, error) {
 		return nil, err
 	}
 	for i := range epics {
-		parked(epics[i].ID, "epic shard archive/"+core.EpicPath(epics[i].ID), epics[i].ExtraKeys())
-	}
-	repos, err := arc.ListRepos()
-	if err != nil {
-		return nil, err
-	}
-	for i := range repos {
-		parked(repos[i].Repo, "repo review shard archive/"+core.RepoRecordPath(repos[i].Repo), repos[i].ExtraKeys())
+		parked(epics[i].ID, "epic shard archive/"+core.EpicPath(epics[i].ID), epics[i].ExtraKeys(), epics[i].V12Keys())
 	}
 	meta, err := arc.LoadMeta()
 	if err != nil {
 		return nil, err
 	}
-	parked("archive", "archive/meta.json", meta.ExtraKeys())
-	return ps, nil
+	parked("archive", "archive/meta.json", meta.ExtraKeys(), nil)
+	retired, err := retiredShardProblems(arc, "archive/")
+	if err != nil {
+		return nil, err
+	}
+	return append(ps, retired...), nil
 }
 
 // crossStoreDuplicate is lint's duplicate-id for an id the hot store (h) and
@@ -1131,8 +1030,8 @@ func crossStoreDuplicate(h, arc *core.Task) core.Problem {
 	return core.Problem{Severity: core.SevError, Code: "duplicate-id", ID: h.ID, Msg: msg}
 }
 
-// unknownKeyProblem is the one wording for the four machine-written file kinds
-// (task, epic and repo review shards, meta.json) in either store, which all
+// unknownKeyProblem is the one wording for the three machine-written file kinds
+// (task and epic shards, meta.json) in either store, which all
 // park unknown top-level keys now (core/passthrough.go). ok=false when the
 // record carried none — the normal case — so callers stay a two-line `if`.
 //
@@ -1158,6 +1057,54 @@ func unknownKeyProblem(id, what string, keys []string) (core.Problem, bool) {
 	return core.Problem{Severity: core.SevWarn, Code: "unknown-shard-key", ID: id,
 		Msg: fmt.Sprintf("%s carries %d key(s) this furrow does not know (%s) — preserved on write, but IGNORED: update furrow, or drop them (`furrow tidy --unknown-keys`)",
 			what, len(keys), strings.Join(keys, ", "))}, true
+}
+
+// parkedKeyProblems is lint's answer to the keys a task or epic shard carries
+// that this layout does not have (keys, the record's ExtraKeys), told apart by
+// cause. v12 is the ones among them the previous layout wrote and `furrow
+// upgrade` converts (the record's V12Keys): shard-outdated, an ERROR, because
+// the board declares this layout and the shard is not in it — a `status` is
+// the task's lane, and read here the task has none and drops out of `next`.
+// The rest are unknown-shard-key. The two never share a key: the advice for
+// an unknown key is `furrow tidy --unknown-keys`, which would delete the
+// lane for good.
+func parkedKeyProblems(id, what string, keys, v12 []string) []core.Problem {
+	var ps []core.Problem
+	if len(v12) > 0 {
+		ps = append(ps, core.Problem{Severity: core.SevError, Code: "shard-outdated", ID: id,
+			Msg: fmt.Sprintf("%s is in an older layout's shape (%s) on a board that declares schema v%d: this furrow reads none of those keys (a task's `status` is its lane) — run `furrow upgrade --yes` to convert it",
+				what, strings.Join(v12, ", "), core.SchemaVersion)})
+	}
+	var unknown []string
+	for _, k := range keys {
+		if !slices.Contains(v12, k) {
+			unknown = append(unknown, k)
+		}
+	}
+	if p, ok := unknownKeyProblem(id, what, unknown); ok {
+		ps = append(ps, p)
+	}
+	return ps
+}
+
+// retiredShardProblems is shard-outdated for the files of a shard kind this
+// layout dropped (Store.RetiredShards), which `furrow upgrade` removes last:
+// one left on a board that declares this layout is an upgrade that did not
+// finish, or a merge that brought the file back. dir is the store's place
+// under the board directory; the finding's id is the file's stem.
+func retiredShardProblems(s Store, dir string) ([]core.Problem, error) {
+	paths, err := s.RetiredShards()
+	if err != nil {
+		return nil, err
+	}
+	ps := make([]core.Problem, 0, len(paths))
+	for _, p := range paths {
+		stem := strings.TrimSuffix(p[strings.LastIndex(p, "/")+1:], ".json")
+		ps = append(ps, core.Problem{Severity: core.SevError, Code: "shard-outdated", ID: stem,
+			Msg: fmt.Sprintf("%s%s is a shard kind schema v%d does not have, left behind by an upgrade that did not finish or brought back by a merge — run `furrow upgrade --yes` to remove it",
+				dir, p, core.SchemaVersion)})
+	}
+	return ps, nil
 }
 
 // joinInts renders line numbers for a message: "3, 7, 11". Shared by the
@@ -1197,18 +1144,6 @@ func hasBlank(vals []string) bool {
 	return false
 }
 
-// containsAnyFold reports whether s contains any of the needles as a
-// case-insensitive substring (core.ContainsFold — search's matcher, so a
-// marker matches exactly the way a `furrow search` for it would).
-func containsAnyFold(s string, needles []string) bool {
-	for _, n := range needles {
-		if core.ContainsFold(s, n) {
-			return true
-		}
-	}
-	return false
-}
-
 // priorityTie is one priority-duplicate finding's group: the open tasks that
 // share one priority in one lane, ids sorted (the finding is filed under ids[0]).
 type priorityTie struct {
@@ -1229,7 +1164,7 @@ func priorityTies(idx *core.Index) []priorityTie {
 		if t.Closed != nil {
 			continue
 		}
-		k := slot{t.Status, t.Priority}
+		k := slot{t.Lane, t.Priority}
 		ties[k] = append(ties[k], t.ID)
 	}
 	var out []priorityTie

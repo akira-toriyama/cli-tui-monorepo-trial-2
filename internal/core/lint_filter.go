@@ -20,8 +20,24 @@ import (
 // and `ignore_codes = ["<new>"]` would warn about a code that really exists.
 // TestLintCodeRegistryCoversEmitted (internal/cli) greps the tree and fails if an
 // emitted code is missing here.
+//
+// What may be added: a check on furrow's own concepts, never one board's
+// operating convention — not even switched off by default (docs/non-goals.md,
+// "No board conventions in lint"). A candidate passes on either question:
+//
+//  1. Does a furrow command hide, refuse or get something wrong in that state
+//     (next/brief's scope, a write, sync)?
+//  2. Can it be written in furrow's own concepts alone, so that switching it on
+//     for a board run differently raises nothing false? A board may hand it a
+//     number or a switch whose meaning rides on a role furrow defines (the
+//     default lane, an epic). It fails when the board hands it WORDS and the
+//     message fixes what those words mean.
+//
+// title-scope-marker and provenance-missing failed both and left in v11: each
+// shipped switched off, was switched on by one board, and made furrow carry
+// words whose meaning only that board knew. A board that wants such a rule
+// runs its own linter over `furrow ls --json`.
 var lintCodes = map[string]bool{
-	"alias-shadow":            true,
 	"anchor-invalid":          true,
 	"anchor-missing":          true,
 	"anchor-on-repeat":        true,
@@ -32,7 +48,6 @@ var lintCodes = map[string]bool{
 	"blank-entry":             true,
 	"updated-in-future":       true,
 	"priority-duplicate":      true,
-	"body-path":               true,
 	"config-clamp":            true,
 	"conflict-marker":         true,
 	"control-char":            true,
@@ -56,18 +71,17 @@ var lintCodes = map[string]bool{
 	"epic-missing":            true,
 	"epic-multi-active":       true,
 	"epic-no-active":          true,
+	"epic-other-repo":         true,
 	"epic-required":           true,
 	"epic-successor-closed":   true,
 	"epic-successor-dep":      true,
 	"epic-successor-missing":  true,
 	"epic-successor-standing": true,
 	"id-pattern":              true,
-	"label-required":          true,
 	"missing-body":            true,
 	"orphan-asset":            true,
 	"orphan-body":             true,
 	"oversized-asset":         true,
-	"provenance-missing":      true,
 	"ready-blocked":           true,
 	"reconcile-gap":           true,
 	"repeat-fork":             true,
@@ -78,10 +92,9 @@ var lintCodes = map[string]bool{
 	"repeat-orphan-anchor":    true,
 	"repo-as-label":           true,
 	"repo-shape":              true,
-	"schema-outdated":         true,
 	"shard-misnamed":          true,
+	"shard-outdated":          true,
 	"stale-inbox":             true,
-	"title-scope-marker":      true,
 	"unknown-lane":            true,
 	"unknown-shard-key":       true,
 	"value-range":             true,
@@ -152,9 +165,7 @@ func FilterProblems(ps []Problem, f ProblemFilter) []Problem {
 // FilterProblems: the override changes what a finding IS (its level, and with
 // it lint's exit code and the sync ride-along's error count), not whether it is
 // shown, and it must land BEFORE any severity-keyed sort or --severity filter
-// so those see the effective level. Idempotent, so a caller that appends
-// late-born problems (the CLI's alias-shadow) can re-apply over the whole
-// slice. Callers pass a VALIDATED map — unknown codes are harmless here (they
+// so those see the effective level. Idempotent. Callers pass a VALIDATED map — unknown codes are harmless here (they
 // match nothing), but level validation is the config loader's job and code
 // vocabulary warnings are app.Lint's.
 func ApplySeverity(ps []Problem, overrides map[string]string) []Problem {

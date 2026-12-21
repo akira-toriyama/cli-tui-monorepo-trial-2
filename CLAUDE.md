@@ -9,17 +9,19 @@ furrow's own tasks live on the **shared central board** (the private
 `.furrow/`**, so `furrow` commands run here resolve to that board via the
 user-level config.
 
-- Canonical commands: `furrow add|ls|show|next|brief|revisit|search|stats|board|boards|doctor|edit|note|attach|done|move|set|reorder|retitle|value|effort|check|dep|epic|label|repo|ref|review|sync|apply|archive|unarchive|rm|tidy|upgrade|lint|config|init|migrate|schema|version|vocab`.
+- Canonical commands: `furrow add|ls|show|next|brief|revisit|search|stats|board|boards|doctor|claim|release|edit|note|reconcile|attach|done|move|set|check|epic|sync|apply|archive|unarchive|rm|tidy|upgrade|lint|config|init|schema|version|vocab`.
   **`furrow brief [--json]`** is the session-start read (`next -r` →
   `show <id>` in ONE process; it never touches git): orient a shared board
   with `furrow sync && furrow brief`, and run `furrow sync` before reading
   and after writing.
-- **`furrow --help` is the agent contract** (`newRootCmd`'s `Long` in
+- **`furrow --help` is the contract** (`newRootCmd`'s `Long` in
   `internal/cli/root.go`): owned shards vs. free bodies, the error envelope
   (branch on `kind` and `retryable`, never on the message or exit code),
-  JSON cardinality, `session-busy`, destructive previews, the schema gates
-  and the `upgrade` flag day. Each command's own contract is
-  `furrow <cmd> --help`. This file holds only the rules for CHANGING furrow.
+  JSON cardinality, `board-busy`, destructive previews and the schema-gate
+  kinds. A rule only one scene needs is in that command's help, which the
+  root help names (the flag day's order: `furrow upgrade --help`); each
+  command's own contract is `furrow <cmd> --help`. This file holds only the
+  rules for CHANGING furrow.
 - furrow is **non-interactive by default**; the front-end (ridge, a TUI) is
   a separate repo driving its CLI/JSON contract.
 
@@ -34,10 +36,9 @@ board` reports it as `central` or `repo-local`. Orthogonal to it is the
 **mode**: a board with a git remote and other writers is a **shared board** (the
 default, declared by omission), while a board on one machine with no remote sets
 `mode = "standalone"`. Structured metadata lives in
-one JSON shard per task, `.furrow/tasks/<id>.json` (likewise `epics/` and
-`repos/`; deterministic,
-machine-written), with the board-wide layout version in `.furrow/meta.json`
-(`{"schema_version": 12}`); long-form prose lives in
+one JSON shard per task, `.furrow/tasks/<id>.json` (likewise `epics/`;
+deterministic, machine-written), with the board-wide layout version in `.furrow/meta.json`
+(`{"schema_version": 13}`); long-form prose lives in
 `.furrow/bodies/<id>.md` (hand/agent-editable); human config is
 `.furrow/config.toml`. A cobra CLI drives it. Go,
 cross-platform, brew/nix packaged.
@@ -78,7 +79,7 @@ Consult before adding behavior; keep terms consistent with them: [docs/architect
 
 ### Layer rules (the spine)
 `internal/core` is **pure** (stdlib only — no cobra, os, or filepath).
-Ports (`Store`, `Clock`, `SessionRegistry`) are interfaces **defined in core**;
+Ports (`Store`, `Clock`) are interfaces **defined in core**;
 `internal/store/fsstore` is the **only** package that loads the store or writes its files;
 `internal/store/memstore` is its in-memory twin for tests. `internal/cli` is the
 only presentation layer and mutates **only** through `internal/app.App` (the
@@ -88,8 +89,8 @@ Crossing a layer means a port is missing — add the interface, don't add the
 import.
 
 ### The single marshaller path — DO NOT regress this
-`core.MarshalTask` / `MarshalEpic` / `MarshalRepo` / `MarshalMeta` are the
-**only** encoders of persisted values, and `core.UnmarshalTask` / `UnmarshalEpic` / `UnmarshalRepo`
+`core.MarshalTask` / `MarshalEpic` / `MarshalMeta` are the
+**only** encoders of persisted values, and `core.UnmarshalTask` / `UnmarshalEpic`
 / `UnmarshalMeta` the only decoders (`internal/core/marshal.go`,
 `passthrough.go`). Never call `json.Marshal`/`json.Unmarshal` on a persisted
 type anywhere else: the byte recipe is what makes an app write equal a
@@ -119,19 +120,19 @@ out-of-range values fall back to defaults with a warning that
 `furrow config set`** — surgical, and STRICT where reads are lenient
 (`furrow config set --help`); every other command only reads, bar `init` and
 `config init` writing a fresh template. The shipped sections
-are `[lanes]`, `[next]`, `[priority]`, `[ids]`, `[labels]`,
-`[archive]`, `[lint]`, `[due]`, `[revisit]`, `[review]`, `[alias]`,
+are `[lanes]`, `[next]`, `[priority]`, `[ids]`,
+`[archive]`, `[lint]`, `[due]`, `[revisit]`,
 and the top-level `mode` and `default_repo` — the repo-root `config.toml` (which `furrow init` writes
 and check.sh diffs byte-for-byte) is the canonical annotated copy; read it rather
-than trusting a prose list here. The session write guard's `[session]`
-is the USER-LEVEL config's, per machine (repo-root `config.global.toml` is its
-annotated copy). **The board's own `default_repo` is the FALLBACK scope**
+than trusting a prose list here. The USER-LEVEL config holds the per-machine
+`[[board]]` entries (repo-root `config.global.toml` is its annotated copy).
+**The board's own `default_repo` is the FALLBACK scope**
 (docs/architecture.md's "Scope vs store"); deriving a repo from the checkout is
 `internal/app`'s job.
 
 ### Schema
-`internal/schema.TaskV2` / `MetaV2` / `RepoV1` / `EpicV2` are the sources of the
-JSON Schemas (`furrow schema [task|meta|repo|epic]`; CI diffs them against
+`internal/schema.TaskV2` / `MetaV2` / `EpicV2` are the sources of the
+JSON Schemas (`furrow schema [task|meta|epic]`; CI diffs them against
 `docs/schema/`): change a struct → schema const, committed file and golden
 together. Top-level objects declare `additionalProperties: true` (the
 passthrough writes unknown keys); `$defs.checklistItem` stays `false`.
@@ -148,9 +149,10 @@ the schema const and `docs/schema/`; new fields go at the **END** of the struct
 (an old binary re-emits unknown keys last).
 
 **The version gate is two-sided, and `core.SchemaVersion` is what THIS BINARY
-writes — not what the board declares.** `core.CheckSchemaVersion` is the READ
-gate (a NEWER board: `schema-too-new`), `core.CheckWritable` the WRITE gate (an
-OLDER board is READ-ONLY: `schema-upgrade-required`) — docs/architecture.md's
+writes — not what the board declares.** A NEWER board is `schema-too-new`
+(`core.CheckSchemaVersion`); an OLDER one is `schema-upgrade-required` for reads
+(`core.CheckReadable`) and writes (`core.CheckWritable`) alike, and no code
+reads a layout this binary does not write — docs/architecture.md's
 "two-sided version gate". So **an ordinary write never touches `meta.json`'s
 `schema_version`** (`fsstore.Save` stamps only a fresh, empty store);
 `scripts/check-schema-write-guard.sh` greps that back into place (the
@@ -158,7 +160,7 @@ OLDER board is READ-ONLY: `schema-upgrade-required`) — docs/architecture.md's
 upgrade`**, a **flag day** whose order (release, bump every pin, THEN upgrade)
 is docs/architecture.md's "`furrow upgrade`" section — run it on the `projects`
 board AND on `akira-toriyama/furrow-usage-example` (README links it as the
-worked example; a stale one is read-only for the reader who follows the link).
+worked example; a stale one refuses the reader who follows the link).
 That repo was named `furrow-test` until 2026-12-12.
 
 ## Conventions

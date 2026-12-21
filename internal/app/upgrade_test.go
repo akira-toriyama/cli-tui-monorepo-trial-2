@@ -2,16 +2,27 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
 
-// outdatedBoard inits a real board on disk, then walks its meta.json back one
-// layout — the state the operator's board is in whenever furrow's HEAD has moved
-// ahead of the release that last wrote it.
+// metaAt is a meta.json declaring layout v, in the marshaller's own bytes.
+func metaAt(v int) []byte {
+	return fmt.Appendf(nil, "{\n  \"schema_version\": %d\n}\n", v)
+}
+
+// floorMeta is the meta.json of an outdated board `furrow upgrade` still
+// reaches: core.UpgradeFloor, the layout the previous major wrote.
+var floorMeta = metaAt(core.UpgradeFloor)
+
+// outdatedBoard inits a real board on disk, then walks its meta.json back to
+// the upgrade floor — the state the operator's board is in whenever furrow's
+// HEAD has moved ahead of the release that last wrote it.
 func outdatedBoard(t *testing.T) (*App, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -23,7 +34,7 @@ func outdatedBoard(t *testing.T) (*App, string) {
 		t.Fatal(err)
 	}
 	meta := filepath.Join(dir, DirName, "meta.json")
-	if err := os.WriteFile(meta, []byte("{\n  \"schema_version\": 3\n}\n"), 0o644); err != nil {
+	if err := os.WriteFile(meta, floorMeta, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return a, meta
@@ -42,11 +53,11 @@ func TestUpgradeDryRunWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Changed || rep.Applied {
+	if !rep.Pending || rep.Applied {
 		t.Errorf("dry run = %+v, want changed:true applied:false", rep)
 	}
-	if rep.From != 3 || rep.To != core.SchemaVersion {
-		t.Errorf("report says %d -> %d, want 3 -> %d", rep.From, rep.To, core.SchemaVersion)
+	if rep.From != core.UpgradeFloor || rep.To != core.SchemaVersion {
+		t.Errorf("report says %d -> %d, want %d -> %d", rep.From, rep.To, core.UpgradeFloor, core.SchemaVersion)
 	}
 	if len(rep.Stores) != 1 || rep.Stores[0].Tasks != 1 {
 		t.Errorf("stores = %+v, want the one hot store with 1 shard", rep.Stores)
@@ -74,7 +85,7 @@ func TestUpgradeApplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Changed || !rep.Applied {
+	if rep.Pending || !rep.Applied || len(rep.Stores) == 0 {
 		t.Errorf("apply = %+v, want changed:true applied:true", rep)
 	}
 
@@ -103,7 +114,7 @@ func TestUpgradeAlsoRaisesArchiveStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk, err := a.Add("done thing", AddOpts{Status: "done"})
+	tk, err := a.Add("done thing", AddOpts{Lane: "done"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +126,7 @@ func TestUpgradeAlsoRaisesArchiveStore(t *testing.T) {
 		t.Fatalf("precondition: archive store must exist: %v", err)
 	}
 
-	old := []byte("{\n  \"schema_version\": 3\n}\n")
+	old := floorMeta
 	for _, p := range []string{filepath.Join(dir, DirName, "meta.json"), arcMeta} {
 		if err := os.WriteFile(p, old, 0o644); err != nil {
 			t.Fatal(err)
@@ -150,12 +161,12 @@ func TestArchiveOnAnOutdatedBoardWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk, err := a.Add("done thing", AddOpts{Status: "done"})
+	tk, err := a.Add("done thing", AddOpts{Lane: "done"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, DirName, "meta.json"),
-		[]byte("{\n  \"schema_version\": 3\n}\n"), 0o644); err != nil {
+		floorMeta, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -168,7 +179,7 @@ func TestArchiveOnAnOutdatedBoardWritesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, DirName, "archive")); !os.IsNotExist(err) {
 		t.Error("a refused archive must not create the sibling archive store")
 	}
-	idx, err := a.Store.Load()
+	idx, err := a.Store.ForUpgrade().Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +199,7 @@ func TestUpgradeIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Changed || rep.Applied || len(rep.Stores) != 0 {
+	if rep.Pending || rep.Applied || len(rep.Stores) != 0 {
 		t.Errorf("upgrade of a current board = %+v, want a no-op", rep)
 	}
 }
@@ -220,8 +231,8 @@ func TestUpgradeRefusesNewerBoard(t *testing.T) {
 func TestBoardReportsSchemaAndNeverFails(t *testing.T) {
 	a, meta := outdatedBoard(t)
 	b := a.Board()
-	if b.SchemaVersion != 3 || b.BinarySchemaVersion != core.SchemaVersion {
-		t.Errorf("board = v%d/v%d, want v3/v%d", b.SchemaVersion, b.BinarySchemaVersion, core.SchemaVersion)
+	if b.SchemaVersion != core.UpgradeFloor || b.BinarySchemaVersion != core.SchemaVersion {
+		t.Errorf("board = v%d/v%d, want v%d/v%d", b.SchemaVersion, b.BinarySchemaVersion, core.UpgradeFloor, core.SchemaVersion)
 	}
 	if b.SchemaState != SchemaOutdated || b.Writable {
 		t.Errorf("state = %q writable=%t, want %q/false", b.SchemaState, b.Writable, SchemaOutdated)
@@ -281,38 +292,25 @@ func TestFreshUnstampedBoardIsWritable(t *testing.T) {
 	}
 }
 
-// lint WARNS on an outdated board (not errors): a read-only board is the
-// legitimate middle of a flag day and must not red every repo's board-lint CI.
-func TestLintWarnsOnOutdatedBoard(t *testing.T) {
+// lint is a read, and an outdated board refuses it like every read: there is
+// no reader here for the layout it is in, so there is nothing lint could say
+// about its shards that would be true. `furrow upgrade` is the way out, and
+// lint answers again the moment it has run.
+func TestLintRefusesAnOutdatedBoard(t *testing.T) {
 	a, _ := outdatedBoard(t)
-	ps, err := a.Lint()
-	if err != nil {
-		t.Fatal(err)
+	var fe *core.Error
+	if _, err := a.Lint(); !errors.As(err, &fe) || fe.Kind != core.KindSchemaUpgradeRequired {
+		t.Fatalf("lint on an outdated board = %v, want schema-upgrade-required", err)
 	}
-	var found *core.Problem
-	for i := range ps {
-		if ps[i].Code == "schema-outdated" {
-			found = &ps[i]
-		}
-	}
-	if found == nil {
-		t.Fatalf("lint = %+v, want a schema-outdated problem", ps)
-	}
-	if found.Severity != core.SevWarn {
-		t.Errorf("severity = %v, want SevWarn (a flag day must not red CI)", found.Severity)
+	if !strings.Contains(fe.Msg, "furrow upgrade") {
+		t.Errorf("the refusal must name the command that fixes it: %q", fe.Msg)
 	}
 
 	if _, err := a.Upgrade(true); err != nil {
 		t.Fatal(err)
 	}
-	ps, err = a.Lint()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range ps {
-		if p.Code == "schema-outdated" {
-			t.Errorf("a current board must not warn: %+v", p)
-		}
+	if _, err := a.Lint(); err != nil {
+		t.Errorf("lint after the upgrade: %v", err)
 	}
 }
 
@@ -321,6 +319,9 @@ func TestLintWarnsOnOutdatedBoard(t *testing.T) {
 // writable when the next `furrow archive` will refuse — and the CI pre-flight
 // added in #112 branches on exactly that `writable` key, so it would wave through
 // a board that is not, in fact, fully writable.
+//
+// The hot store of such a board still reads (it is on this layout); what opens
+// the archive store is refused, and the refusal names that store.
 func TestBoardAndLintSeeAnOutdatedArchive(t *testing.T) {
 	dir, a := boardWithOutdatedArchive(t)
 	_ = dir
@@ -331,28 +332,32 @@ func TestBoardAndLintSeeAnOutdatedArchive(t *testing.T) {
 			b.SchemaState, b.Writable, SchemaOutdated)
 	}
 
-	ps, err := a.Lint()
-	if err != nil {
+	if _, err := a.List(QueryOpts{}); err != nil {
+		t.Errorf("the hot store is current and must read: %v", err)
+	}
+	var fe *core.Error
+	if _, err := a.Lint(); !errors.As(err, &fe) || fe.Kind != core.KindSchemaUpgradeRequired {
+		t.Fatalf("lint with an outdated archive = %v, want schema-upgrade-required", err)
+	}
+	if !strings.HasPrefix(fe.Msg, "archive store: ") {
+		t.Errorf("the refusal must name the store that fell behind: %q", fe.Msg)
+	}
+	if _, err := a.List(QueryOpts{Archived: true}); !errors.As(err, &fe) || !strings.HasPrefix(fe.Msg, "archive store: ") {
+		t.Errorf("ls --archived with an outdated archive = %v, want the archive store's refusal", err)
+	}
+
+	if _, err := a.Upgrade(true); err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, p := range ps {
-		if p.Code == "schema-outdated" {
-			found = true
-			if p.Severity != core.SevWarn {
-				t.Errorf("severity = %v, want SevWarn", p.Severity)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("lint = %+v, want a schema-outdated warning for the archive store", ps)
+	if _, err := a.Lint(); err != nil {
+		t.Errorf("lint after the upgrade: %v", err)
 	}
 }
 
 // The report's top-level from/to must not contradict `changed`. It used to take
 // `from` from the hot store alone, so a board whose ONLY outdated store was the
 // archive emitted {"from":4,"to":4,"changed":true} — a machine branching on
-// from != to reads "nothing to do" while changed says otherwise.
+// from != to reads "nothing to do" while pending says otherwise.
 func TestUpgradeReportFromIsTheOldestStore(t *testing.T) {
 	_, a := boardWithOutdatedArchive(t)
 
@@ -360,11 +365,11 @@ func TestUpgradeReportFromIsTheOldestStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Changed {
-		t.Fatal("precondition: the archive store is behind, so something changed")
+	if !rep.Pending {
+		t.Fatal("precondition: the archive store is behind, so an upgrade is pending")
 	}
-	if rep.From != 3 {
-		t.Errorf("report.from = %d, want 3 (the OLDEST store, not the hot one) — from == to would contradict changed:true", rep.From)
+	if rep.From != core.UpgradeFloor {
+		t.Errorf("report.from = %d, want %d (the OLDEST store, not the hot one) — from == to would contradict pending:true", rep.From, core.UpgradeFloor)
 	}
 	if rep.From == rep.To {
 		t.Error("from == to while changed is true — the two keys contradict each other")
@@ -387,7 +392,7 @@ func boardWithOutdatedArchive(t *testing.T) (string, *App) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk, err := a.Add("done thing", AddOpts{Status: "done"})
+	tk, err := a.Add("done thing", AddOpts{Lane: "done"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +403,7 @@ func boardWithOutdatedArchive(t *testing.T) (string, *App) {
 	if _, err := os.Stat(arcMeta); err != nil {
 		t.Fatalf("precondition: the archive store must exist: %v", err)
 	}
-	if err := os.WriteFile(arcMeta, []byte("{\n  \"schema_version\": 3\n}\n"), 0o644); err != nil {
+	if err := os.WriteFile(arcMeta, floorMeta, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir, a

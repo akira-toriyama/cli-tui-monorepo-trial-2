@@ -54,15 +54,15 @@ func dateFixtureApp(t *testing.T) (*App, *fixedClock) {
 	a := newApp()
 	clk := a.Clock.(*fixedClock)
 	clk.t = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	mustAdd(t, a, "old", AddOpts{Status: "ready"})
+	mustAdd(t, a, "old", AddOpts{Lane: "ready"})
 	clk.t = clk.t.AddDate(0, 0, 10) // 2026-06-11 12:00
-	mustAdd(t, a, "mid", AddOpts{Status: "ready"})
-	closer := mustAdd(t, a, "closer", AddOpts{Status: "ready"})
+	mustAdd(t, a, "mid", AddOpts{Lane: "ready"})
+	closer := mustAdd(t, a, "closer", AddOpts{Lane: "ready"})
 	if _, err := a.Done(closer.ID); err != nil {
 		t.Fatal(err)
 	}
 	clk.t = clk.t.AddDate(0, 0, 30) // 2026-07-11 12:00 = now
-	mustAdd(t, a, "fresh", AddOpts{Status: "ready"})
+	mustAdd(t, a, "fresh", AddOpts{Lane: "ready"})
 	return a, clk
 }
 
@@ -77,7 +77,7 @@ func mustAdd(t *testing.T, a *App, title string, o AddOpts) *core.Task {
 
 // TestQueryDates pins the date qualifiers: a bare day is a whole-day interval,
 // comparisons respect interval ends, relative offsets bind against the Clock,
-// ranges are inclusive with * open ends, and a nil closed/reviewed satisfies
+// ranges are inclusive with * open ends, and a nil closed/due satisfies
 // no comparison while negation includes the unset.
 func TestQueryDates(t *testing.T) {
 	a, _ := dateFixtureApp(t)
@@ -115,28 +115,6 @@ func TestQueryDates(t *testing.T) {
 		if got := qTitles(t, a, c.q); !slices.Equal(got, c.want) {
 			t.Errorf("-q %q = %v, want %v", c.q, got, c.want)
 		}
-	}
-}
-
-// TestQueryReviewed pins the reviewed timestamp: stamped by ReviewTask, never
-// satisfied while nil, negation includes the unset.
-func TestQueryReviewed(t *testing.T) {
-	a, _ := dateFixtureApp(t)
-	tasks, err := a.List(QueryOpts{Query: "title:'mid'"})
-	if err != nil || len(tasks) != 1 {
-		t.Fatalf("fixture lookup: %v %v", tasks, err)
-	}
-	if _, err := a.ReviewTask(tasks[0].ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := qTitles(t, a, "reviewed:>=-1d"); !slices.Equal(got, []string{"mid"}) {
-		t.Errorf("reviewed:>=-1d = %v, want [mid]", got)
-	}
-	if got := qTitles(t, a, "no:reviewed"); !slices.Equal(got, []string{"closer", "fresh", "old"}) {
-		t.Errorf("no:reviewed = %v", got)
-	}
-	if got := qTitles(t, a, "-reviewed:>=-1d"); !slices.Equal(got, []string{"closer", "fresh", "old"}) {
-		t.Errorf("-reviewed:>=-1d must include the never-reviewed: %v", got)
 	}
 }
 
@@ -191,7 +169,7 @@ func TestQueryIsStale(t *testing.T) {
 // depends-on: and blocks: (the two directions of the Deps edge), and the ref
 // contract each shares with its sibling flag (t-5mcm): an epic ref resolves as
 // -e does (exact id, unique id prefix, unique case-folded title substring; a
-// miss is exit 2 epic-not-found with the box ids as candidates, an ambiguity
+// miss is exit 2 epic-not-found with the epic ids as candidates, an ambiguity
 // epic-ambiguous with the contenders), and a task ref must exist (exit 2
 // validation, the misses in details.missing). Neither answers a bad ref with
 // 0 rows at exit 0 any more.
@@ -200,8 +178,8 @@ func TestQueryIsStale(t *testing.T) {
 // that replaced them.
 func TestQueryGraph(t *testing.T) {
 	a := newApp()
-	box := mustEpic(t, a, "alpha box", EpicAddOpts{})
-	other := mustEpic(t, a, "beta box", EpicAddOpts{})
+	box := mustEpic(t, a, "alpha epic", EpicAddOpts{})
+	other := mustEpic(t, a, "beta epic", EpicAddOpts{})
 	mustAdd(t, a, "p", AddOpts{})
 	c1 := mustAdd(t, a, "c1", AddOpts{Epic: box})
 	c2 := mustAdd(t, a, "c2", AddOpts{Epic: box, Deps: []string{c1.ID}})
@@ -212,8 +190,8 @@ func TestQueryGraph(t *testing.T) {
 		want []string
 	}{
 		{"epic:" + box, []string{"c1", "c2"}},
-		{"epic:ALPHA", []string{"c1", "c2"}},       // unique title substring, case-folded — what -e resolves
-		{"epic:'alpha box'", []string{"c1", "c2"}}, // quoting only protects the space; the value still resolves
+		{"epic:ALPHA", []string{"c1", "c2"}},        // unique title substring, case-folded — what -e resolves
+		{"epic:'alpha epic'", []string{"c1", "c2"}}, // quoting only protects the space; the value still resolves
 		{"-epic:" + box, []string{"d3", "p"}},
 		{"epic:" + box + "," + other, []string{"c1", "c2"}}, // comma = OR, each ref resolved
 		{"depends-on:" + c1.ID, []string{"c2", "d3"}},
@@ -240,9 +218,9 @@ func TestQueryGraph(t *testing.T) {
 	// misses for a task ref (all-or-nothing, as `dep` refuses a whole batch).
 	for _, c := range []struct{ q, kind string }{
 		{"epic:e-nope0", core.KindEpicNotFound},
-		{"epic:box", core.KindEpicAmbiguous},
-		{"anchor:e-nope0", core.KindEpicNotFound},
-		{"anchor:box", core.KindEpicAmbiguous},
+		{"epic:epic", core.KindEpicAmbiguous},
+		{"follows:e-nope0", core.KindEpicNotFound},
+		{"follows:epic", core.KindEpicAmbiguous},
 		{"blocks:t-nope0", core.KindValidation},
 		{"depends-on:t-nope0", core.KindValidation},
 		{"descendant-of:t-nope0", core.KindValidation},
@@ -258,10 +236,10 @@ func TestQueryGraph(t *testing.T) {
 		}
 	}
 	if ce := qErr(t, a, "epic:e-nope0"); !slices.Contains(ce.Candidates, box) || !slices.Contains(ce.Candidates, other) {
-		t.Errorf("epic:e-nope0 candidates = %v, want both boxes", ce.Candidates)
+		t.Errorf("epic:e-nope0 candidates = %v, want both epics", ce.Candidates)
 	}
-	if ce := qErr(t, a, "epic:box"); len(ce.Candidates) != 2 || !slices.Contains(ce.Candidates, box) || !slices.Contains(ce.Candidates, other) {
-		t.Errorf("epic:box candidates = %v, want the two contenders", ce.Candidates)
+	if ce := qErr(t, a, "epic:epic"); len(ce.Candidates) != 2 || !slices.Contains(ce.Candidates, box) || !slices.Contains(ce.Candidates, other) {
+		t.Errorf("epic:epic candidates = %v, want the two contenders", ce.Candidates)
 	}
 	ce := qErr(t, a, "depends-on:"+c1.ID+",t-nope0")
 	d, _ := ce.Details.(map[string]any)
@@ -335,13 +313,13 @@ func (c *countingStore) LoadBody(id string) (string, error) {
 // and each body is read at most once per query run.
 func TestQueryBodyLoadIsLazy(t *testing.T) {
 	a := newApp()
-	mustAdd(t, a, "needle title", AddOpts{Status: "ready"})
-	mustAdd(t, a, "other", AddOpts{Status: "ready"})
+	mustAdd(t, a, "needle title", AddOpts{Lane: "ready"})
+	mustAdd(t, a, "other", AddOpts{Lane: "ready"})
 	mustAdd(t, a, "third", AddOpts{})
 	cs := &countingStore{Store: a.Store}
 	a.Store = cs
 
-	if _, err := a.List(QueryOpts{Query: "status:ready is:open no:value"}); err != nil {
+	if _, err := a.List(QueryOpts{Query: "lane:ready is:open no:value"}); err != nil {
 		t.Fatal(err)
 	}
 	if cs.loads != 0 {
@@ -386,7 +364,7 @@ func TestQueryErrors(t *testing.T) {
 	// The unknown-field candidates name the full vocabulary, including the v2
 	// graph pair — the did-you-mean surface a front-end completes from.
 	ce := qErr(t, a, "descendantof:t-1")
-	for _, want := range []string{"epic", "depends-on", "blocks", "descendant-of", "ancestor-of", "created", "updated", "closed", "reviewed", "due", "body"} {
+	for _, want := range []string{"epic", "depends-on", "blocks", "descendant-of", "ancestor-of", "created", "updated", "closed", "due", "body"} {
 		if !slices.Contains(ce.Candidates, want) {
 			t.Errorf("unknown-field candidates missing %q: %v", want, ce.Candidates)
 		}
@@ -399,8 +377,8 @@ func TestQueryErrors(t *testing.T) {
 // bar as the parser itself.
 func FuzzCompileQuery(f *testing.F) {
 	for _, s := range []string{
-		"", "status:ready", "is:stale", "updated:>=-2w", "created:2026-07-01..2026-07-15",
-		"closed:<-30d", "reviewed:*..-1d", "blocks:t-x", "depends-on:t-1,t-2",
+		"", "lane:ready", "is:stale", "updated:>=-2w", "created:2026-07-01..2026-07-15",
+		"closed:<-30d", "due:*..-1d", "blocks:t-x", "depends-on:t-1,t-2",
 		"child-of:t-y", "body:needle", "has:body", `title:'Bug fix'`, "needle",
 		"value:>=4 -label:a,b", "updated:..", "created:-0d", "updated:+1w",
 		"created:9999-12-31", "updated:-99999999999999999999d",
@@ -409,7 +387,7 @@ func FuzzCompileQuery(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		a := newApp()
-		if _, err := a.Add("seed", AddOpts{Status: "ready"}); err != nil {
+		if _, err := a.Add("seed", AddOpts{Lane: "ready"}); err != nil {
 			t.Skip()
 		}
 		idx, err := a.load()
@@ -533,11 +511,11 @@ func TestQueryErrorDetailsCarryPosition(t *testing.T) {
 		term string
 		off  int
 	}{
-		{"status:ready value:..", "value:..", 13}, // parse fault
-		{"status:ready :foo", ":foo", 13},         // empty field = parse fault
-		{"is:open updatd:>=4", "updatd:>=4", 8},   // unknown field (bind)
-		{"is:opeen", "is:opeen", 0},               // unknown flag (bind)
-		{"is:open -title:>x", "-title:>x", 8},     // type fault (bind)
+		{"lane:ready value:..", "value:..", 11}, // parse fault
+		{"lane:ready :foo", ":foo", 11},         // empty field = parse fault
+		{"is:open updatd:>=4", "updatd:>=4", 8}, // unknown field (bind)
+		{"is:opeen", "is:opeen", 0},             // unknown flag (bind)
+		{"is:open -title:>x", "-title:>x", 8},   // type fault (bind)
 		// The value-type faults carried no details at all (README promised
 		// "every fault"): a non-number, a bad range end, a malformed date, a
 		// bare relative offset, a comparison on an equality field.
@@ -546,7 +524,7 @@ func TestQueryErrorDetailsCarryPosition(t *testing.T) {
 		{"is:open created:2026-13-01", "created:2026-13-01", 8},
 		{"is:open updated:-2w", "updated:-2w", 8},
 		{"is:open due:*..nope", "due:*..nope", 8},
-		{"is:open status:>x", "status:>x", 8},
+		{"is:open lane:>x", "lane:>x", 8},
 	}
 	for _, tc := range cases {
 		ce := qErr(t, a, tc.q)
@@ -591,14 +569,14 @@ func TestSearchQuerySharesBodyCache(t *testing.T) {
 	}
 }
 
-// A ref this snapshot only POINTS AT — a dep whose far end is in no store, a
-// box pointer whose box is gone (a hand edit, an interrupted write: lint's
+// A ref this snapshot only POINTS AT — a dep whose far end is in no store, an
+// epic pointer whose epic is gone (a hand edit, an interrupted write: lint's
 // dep-missing / epic-missing / anchor-missing) — resolves as the literal, and
 // the carriers are the answer: non-empty by construction, so never a silent
 // 0 rows, and the repair (`set -q epic:<gone> -e <new>`) stays reachable.
 // Reading the ghost's OWN edges (blocks:, ancestor-of:) is refused, since no
 // store has them; a ghost nothing carries is still a miss. A pointer that
-// ALSO matches a live box by prefix or title names two targets, and neither
+// ALSO matches a live epic by prefix or title names two targets, and neither
 // may win silently (both orders were measured wrong by the refutation
 // passes): epic-ambiguous with both as candidates, like two title hits.
 func TestQueryRefCarriedLiteral(t *testing.T) {
@@ -610,11 +588,11 @@ func TestQueryRefCarriedLiteral(t *testing.T) {
 	}
 	// The suffix holds an 'o', which the id alphabet lacks, so it never
 	// collides with a generated id.
-	idx.Add(core.Task{ID: "t-carro", Title: "carrier", Status: "ready", Priority: 100, Deps: []string{"t-ghost1"}, Epic: "e-ghost1", Anchor: "e-ghost1", Body: core.BodyPath("t-carro")})
+	idx.Add(core.Task{ID: "t-carro", Title: "carrier", Lane: "ready", Priority: 100, Deps: []string{"t-ghost1"}, Epic: "e-ghost1", Follows: "e-ghost1"})
 	if err := a.Store.Save(idx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"depends-on:t-ghost1", "descendant-of:t-ghost1", "epic:e-ghost1", "anchor:e-ghost1"} {
+	for _, q := range []string{"depends-on:t-ghost1", "descendant-of:t-ghost1", "epic:e-ghost1", "follows:e-ghost1"} {
 		if got := qTitles(t, a, q); !slices.Equal(got, []string{"carrier"}) {
 			t.Errorf("-q %q = %v, want [carrier]", q, got)
 		}
@@ -631,7 +609,7 @@ func TestQueryRefCarriedLiteral(t *testing.T) {
 		t.Errorf("an uncarried ghost is a miss: %+v", ce)
 	}
 
-	// A live box whose title mentions the ghost id: two targets, ambiguous —
+	// A live epic whose title mentions the ghost id: two targets, ambiguous —
 	// and the quoted spelling is the exact one that selects the carriers.
 	mention := mustEpic(t, a, "follow-up to e-ghost1", EpicAddOpts{})
 	ce = qErr(t, a, "epic:e-ghost1")
@@ -641,7 +619,7 @@ func TestQueryRefCarriedLiteral(t *testing.T) {
 	if got := qTitles(t, a, "epic:'e-ghost1'"); !slices.Equal(got, []string{"carrier"}) {
 		t.Errorf("epic:'<pointer>' (quoted = exact) = %v, want [carrier]", got)
 	}
-	// Two boxes the title matches AND the pointer: the pointer joins the
+	// Two epics the title matches AND the pointer: the pointer joins the
 	// resolver's ambiguity (this branch was measured dead once: the pointer
 	// silently won and a write landed on its carrier alone).
 	two := mustEpic(t, a, "ghost1 stage", EpicAddOpts{})
@@ -649,26 +627,26 @@ func TestQueryRefCarriedLiteral(t *testing.T) {
 	if idx, err = a.load(); err != nil {
 		t.Fatal(err)
 	}
-	idx.Add(core.Task{ID: "t-ghosto", Title: "points at a title fragment", Status: "ready", Priority: 120, Epic: "ghost1", Body: core.BodyPath("t-ghosto")})
+	idx.Add(core.Task{ID: "t-ghosto", Title: "points at a title fragment", Lane: "ready", Priority: 120, Epic: "ghost1"})
 	if err := a.Store.Save(idx); err != nil {
 		t.Fatal(err)
 	}
-	// "ghost1" is a substring of the mention box's title too: three boxes.
+	// "ghost1" is a substring of the mention epic's title too: three epics.
 	ce = qErr(t, a, "epic:ghost1")
 	if ce.Kind != core.KindEpicAmbiguous || len(ce.Candidates) != 4 || ce.Candidates[0] != "ghost1" || !slices.Contains(ce.Candidates, two) || !slices.Contains(ce.Candidates, three) || !slices.Contains(ce.Candidates, mention) {
-		t.Errorf("epic:<pointer beside three title hits> = %q %v, want epic-ambiguous [pointer, box, box, box]", ce.Kind, ce.Candidates)
+		t.Errorf("epic:<pointer beside three title hits> = %q %v, want epic-ambiguous [pointer, epic, epic, epic]", ce.Kind, ce.Candidates)
 	}
 	if got := qTitles(t, a, "epic:'ghost1'"); !slices.Equal(got, []string{"points at a title fragment"}) {
 		t.Errorf("epic:'ghost1' (quoted = exact) = %v, want the carrier", got)
 	}
-	// The mirror image: a corrupt pointer holding a box's TITLE must not hide
-	// that box's members from epic: while -e lists them — ambiguous too.
+	// The mirror image: a corrupt pointer holding an epic's TITLE must not hide
+	// that epic's members from epic: while -e lists them — ambiguous too.
 	box := mustEpic(t, a, "会場", EpicAddOpts{})
 	mustAdd(t, a, "member", AddOpts{Epic: box})
 	if idx, err = a.load(); err != nil {
 		t.Fatal(err)
 	}
-	idx.Add(core.Task{ID: "t-corro", Title: "corrupt pointer", Status: "ready", Priority: 110, Epic: "会場", Body: core.BodyPath("t-corro")})
+	idx.Add(core.Task{ID: "t-corro", Title: "corrupt pointer", Lane: "ready", Priority: 110, Epic: "会場"})
 	if err := a.Store.Save(idx); err != nil {
 		t.Fatal(err)
 	}
@@ -682,7 +660,7 @@ func TestQueryRefCarriedLiteral(t *testing.T) {
 	if ce.Kind != core.KindEpicAmbiguous || !slices.Contains(ce.Candidates, "会場") || !slices.Contains(ce.Candidates, box) || strings.Contains(ce.Msg, "quote it") {
 		t.Errorf("epic:'<pointer that is also a whole title>' = %q %v %q, want epic-ambiguous naming both", ce.Kind, ce.Candidates, ce.Msg)
 	}
-	// A quoted whole title with no pointer behind it is the box.
+	// A quoted whole title with no pointer behind it is the epic.
 	if got := qTitles(t, a, "epic:'follow-up to e-ghost1'"); len(got) != 0 {
 		t.Errorf("epic:'<whole title, no members>' = %v, want []", got)
 	}

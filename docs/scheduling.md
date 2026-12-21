@@ -18,14 +18,13 @@ otherwise, so make the store explicit. Two clean options:
   absolute path (furrow does not expand `~`); it works from any cwd. Best for a
   central board, whatever number of repos it backs. It declares no repo scope,
   so the board's own `default_repo`, if set, still narrows the filtering reads
-  (same README section) and the `archive` sweep (`furrow archive --help`); `-r ''`
-  (in a plist, the one argument `--repo=`) widens such a command back to the
-  whole board.
+  (same README section) and the `archive` sweep (`furrow archive --help`);
+  `--all-repos` widens such a command back to the whole board.
 - **`WorkingDirectory=/abs/path/to/repo`** — run "inside" a repo whose store (or
   pointer, or enclosing board scope) discovery then finds normally.
 
 Not `FURROW_BOARD`: its one scope sits two levels above its store
-([glossary.md](glossary.md) → *scope*), so from `/` no board resolves and every
+(same README section), so from `/` no board resolves and every
 furrow call below exits 2 (kind `validation`) — Recipe 1's log shows it, but a
 digest that discards stderr turns it into a blank notification.
 
@@ -36,7 +35,7 @@ not include Homebrew/nix profiles). Find it with `command -v furrow`.
 
 Fold done tasks closed more than 30 days ago into `.furrow/archive/` every day at
 03:00, so the hot board stays light. `--yes` is required (without it `archive`
-only previews), and `--repo=` keeps the sweep board-wide even where the board's
+only previews), and `--all-repos` keeps the sweep board-wide even where the board's
 `default_repo` would narrow it.
 
 `~/Library/LaunchAgents/dev.furrow.archive.plist`:
@@ -55,7 +54,7 @@ only previews), and `--repo=` keeps the sweep board-wide even where the board's
     <string>archive</string>
     <string>--older-than</string>
     <string>30</string>
-    <string>--repo=</string>
+    <string>--all-repos</string>
     <string>--yes</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -131,27 +130,24 @@ An interval missed while the machine was asleep is skipped, not run on wake; onl
 `StartCalendarInterval` fires a missed job **once** on wake — which is exactly
 what you want for a housekeeping task.
 
-## Recipe 4 — a weekly review reminder
+## Recipe 4 — a weekly review digest
 
-`furrow review <repo>` (the GTD weekly-review verb) is built: it records a
-per-repo review clock, and `furrow sync` / `furrow brief` surface the repos
-whose clock has lapsed (`unreviewed`). The same launchd pattern as Recipe 2 —
-its `FURROW_DIR` export, a weekly `StartCalendarInterval` — schedules the nudge;
-point the script at `furrow brief --json | jq -c '.revisit | .unreviewed // [], .epic_review_due // []'` and post
-the digest, then `furrow review <repo>` after the review to reset the clock.
-
-The box signals and the repo clock ride on the summary `sync` and `brief`
-return; `furrow revisit --boxes` lists the flagged boxes (README → *Command
-notes*, `revisit`). A STANDING box's review runs on the same clock: `furrow review
-<epic-ref>` stamps it, and `epic_review_due` fires when that review lapses —
-fold the boxes into the same weekly ritual as the repos.
+furrow keeps no review clock: what a weekly review looks at is what `revisit`
+already reads — the tasks gone stale and the epics with a signal. The same
+launchd pattern as Recipe 2 — its `FURROW_DIR` export, a weekly
+`StartCalendarInterval` — schedules the nudge; point the script at
+`furrow brief --json | jq -c '.revisit'` and post the digest.
+`furrow revisit` and `furrow revisit --epics` list what it counted (README →
+*Command notes*, `revisit`). Answering a stale task is a write to it —
+`furrow note <id> "still waiting"` advances `updated` — so the next digest
+shows only what nobody looked at.
 
 ## Recipe 5 — a due-date digest
 
 A task can carry a **due** stamp (`furrow add --due` / `furrow set --due`), but
 nothing fires at the promised instant. `furrow brief` LEADS with it and
-`furrow lint` finds it (`due-overdue` an error, `due-today` a warning — the
-codes: [glossary.md](glossary.md) → *due*). **Both are board-wide**: `lint` has
+`furrow lint` finds it (`due-overdue` and `due-today`, both warnings — the
+codes: `furrow vocab lint-codes`). **Both are board-wide**: `lint` has
 no repo filter, and brief's band drops every AUTOMATIC narrowing (`furrow brief
 --help`), so a digest built on either sees the whole promise whichever repo you
 are sitting in; only an explicit `-r`/`-l` narrows the band. Scheduling turns
@@ -166,12 +162,12 @@ set -o pipefail   # or the pipe swallows lint's exit code (see below)
   jq -r '.[] | "\(.severity)\t\(.id)\t\(.message)"'
 ```
 
-Note the exit code: `lint` exits non-zero while anything is overdue, so under
-`set -e` the job "fails" every day until the promise is kept or pushed (`furrow
-set <id> --due +1d`). That is the intended pressure — but a POSIX pipeline
+Note the exit code: both codes are warnings, so `lint` exits 0 and the job only
+prints. A board that wants the job to FAIL while anything is overdue sets
+`[lint.severity]` `due-overdue = "error"`: `lint` then exits 1 every day until
+the promise is kept or pushed (`furrow set <id> --due +1d`). A POSIX pipeline
 reports only its LAST command's status, so without the `set -o pipefail` above
-the `jq` succeeds and the failure never surfaces. Add `|| true` instead if the
-job does something else afterwards.
+the `jq` succeeds and that failure never surfaces.
 
 ## Not this
 

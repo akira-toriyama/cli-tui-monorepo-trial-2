@@ -18,8 +18,8 @@ import (
 // retire together.
 func TestCLIArchiveByIDRefusesALiveDep(t *testing.T) {
 	initStore(t)
-	dep := addTask(t, "the dep", "-s", "ready")
-	waiter := addTask(t, "the waiter", "-s", "ready", "--dep", dep)
+	dep := addTask(t, "the dep", "--lane", "ready")
+	waiter := addTask(t, "the waiter", "--lane", "ready", "--dep", dep)
 	run(t, "done", dep)
 
 	fe, _ := runErr(t, "archive", dep, "--yes")
@@ -61,9 +61,9 @@ func TestCLIArchiveSweepHoldsLiveDeps(t *testing.T) {
 	}
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	idx, _ := ia.Store.Load()
-	seed := func(id, status string, closed *time.Time, deps ...string) {
-		idx.Add(core.Task{ID: id, Title: id, Status: status, Priority: 10 * (len(idx.Tasks) + 1),
-			Created: old, Updated: old, Closed: closed, Deps: deps, Body: core.BodyPath(id)})
+	seed := func(id, lane string, closed *time.Time, deps ...string) {
+		idx.Add(core.Task{ID: id, Title: id, Lane: lane, Priority: 10 * (len(idx.Tasks) + 1),
+			Created: old, Updated: old, Closed: closed, Deps: deps})
 		ia.Store.SaveBody(id, "# "+id+"\n")
 	}
 	seed("t-root", "done", &old)
@@ -78,11 +78,11 @@ func TestCLIArchiveSweepHoldsLiveDeps(t *testing.T) {
 		Tasks []struct {
 			ID string `json:"id"`
 		} `json:"tasks"`
-		Held []app.HeldTask `json:"held"`
+		Held []app.HeldTask `json:"held_tasks"`
 	}
 	sweep := func() report {
 		t.Helper()
-		out, code := run(t, "--json", "archive", "-r", "", "--yes")
+		out, code := run(t, "--json", "archive", "--all-repos", "--yes")
 		if code != 0 {
 			t.Fatalf("sweep exit %d:\n%s", code, out)
 		}
@@ -109,14 +109,14 @@ func TestCLIArchiveSweepHoldsLiveDeps(t *testing.T) {
 	if string(held) != want {
 		t.Errorf("held =\n%s\nwant\n%s", held, want)
 	}
-	if out, _ := run(t, "next", "-r", ""); !strings.Contains(out, "t-open") {
+	if out, _ := run(t, "next", "--all-repos"); !strings.Contains(out, "t-open") {
 		t.Errorf("the dependent must still be handed out by next:\n%s", out)
 	}
 	if out, _ := run(t, "lint"); strings.Contains(out, "dep-missing") || strings.Contains(out, "ready-blocked") {
 		t.Errorf("the sweep must not strand a dep edge:\n%s", out)
 	}
 
-	out, _ := run(t, "archive", "-r", "")
+	out, _ := run(t, "archive", "--all-repos")
 	if !strings.Contains(out, "would be held in the hot store: t-mid0  t-mid0 — still a dep of t-open") {
 		t.Errorf("the preview should name the held task and its dependent:\n%s", out)
 	}
@@ -124,7 +124,7 @@ func TestCLIArchiveSweepHoldsLiveDeps(t *testing.T) {
 	// Once the dependent has aged out too, the chain goes whole.
 	idx, _ = ia.Store.Load()
 	o, _ := idx.Find("t-open")
-	o.Status, o.Closed = "done", &old
+	o.Lane, o.Closed = "done", &old
 	ia.Store.Save(idx)
 	r = sweep()
 	if got := ids(r); got != "t-root,t-mid0,t-open" || len(r.Held) != 0 {

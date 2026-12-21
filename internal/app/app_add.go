@@ -1,10 +1,11 @@
-// Task creation: AddOpts and the one Add path, including the scope repo union,
+// Task creation: AddOpts and the one Add path, including the scope repo's part,
 // the inherited epic and the id draw.
 
 package app
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
@@ -47,7 +48,7 @@ func checklistTexts(items []core.ChecklistItem) []string {
 // AddOpts are the optional fields for Add. A nil Priority means "auto" (append
 // after the lane's last task using the sparse step).
 type AddOpts struct {
-	Status   string
+	Lane     string
 	Priority *int
 	Value    *int // optional coarse 1..5 estimate; nil = unset
 	Effort   *int // optional coarse 1..5 estimate; nil = unset
@@ -56,18 +57,18 @@ type AddOpts struct {
 	// (full owner/repo, or a short name naming exactly one repo in the board's
 	// universe — see resolveRepoIn).
 	Repos []string
-	// Epic is the box to file this task under: an epic REFERENCE (id, unique id
+	// Epic is the epic to file this task under: an epic REFERENCE (id, unique id
 	// prefix, or unique title substring), resolved by Add through ResolveEpic so a
 	// typo is exit 2 with candidates rather than a task filed under nothing.
 	// Resolution lives here, not in the CLI, so every front-end gets the same
 	// spelling rules. "" INHERITS the board scope's single active epic when there
-	// is exactly one (see inheritableEpic) — the epic mirror of the withBoardRepo
-	// union — and otherwise leaves the task unfiled (legal at add time, an error
-	// in `furrow lint` while the task is open once the board has boxes).
+	// is exactly one (see inheritableEpic) — the epic mirror of placeAdd's
+	// scope repo — and otherwise leaves the task unfiled (legal at add time, an error
+	// in `furrow lint` while the task is open once the board has epics).
 	Epic string
-	// NoEpic suppresses the active-epic inheritance (the CLI's explicit
-	// `-e ''`): the task is created unfiled even when the scope has exactly one
-	// active box.
+	// NoEpic suppresses the active-epic inheritance (the CLI's `--unfiled`):
+	// the task is created unfiled even when the scope has exactly one
+	// active epic.
 	NoEpic bool
 	Deps   []string
 	Refs   []string
@@ -75,11 +76,11 @@ type AddOpts struct {
 	// Repeat is the raw `--repeat` spelling (see recur.Compile), anchored to
 	// this task's own Due — which is therefore required alongside it.
 	Repeat string
-	// Anchor is the raw `--anchor` reference: the box whose day this task's due
-	// follows, resolved by resolveAnchorRef (the box exists and carries a day,
+	// Follows is the raw `--follows` reference: the epic whose day this task's due
+	// follows, resolved by resolveAnchorRef (the epic exists and carries a day,
 	// the day judged after the spec's missing due and repeat rule). It needs a
-	// Due and refuses Repeat, exactly as `set --anchor` does.
-	Anchor string
+	// Due and refuses Repeat, exactly as `set --follows` does.
+	Follows string
 	// Checklist seeds checklist items at creation: `--check` texts arrive
 	// unticked (UncheckedItems), and only a batch line may seed a ticked one
 	// (its `{"text", "done"}` object — the shard's own item shape — so a board
@@ -90,9 +91,16 @@ type AddOpts struct {
 	Checklist []core.ChecklistItem
 	// Draft marks the task as deliberately repo-less (repos == [], the
 	// issue-draft analogue). It conflicts with explicit Repos, and it
-	// suppresses exactly the board-scope repo union (see withBoardRepo) — the
+	// suppresses exactly the board-scope repo (see placeAdd) — the
 	// escape hatch for "note this on the board, attach it later".
 	Draft bool
+	// AssigneeRepo is the raw `--assignee-repo` reference: the one repo that
+	// works the task, resolved as a repo argument is (a full owner/repo, or a
+	// short name naming one repo — the board's, or one of this task's own).
+	// "" names none, and placeAdd then decides (the scope repo, when the
+	// task's repos leave it out). A named one replaces that derivation: it is
+	// how a task filed here for another repo is handed straight to it.
+	AssigneeRepo string
 	// Due is the raw `--due` spelling (a date, a date+time, or a signed offset),
 	// bound to an instant by parseDueAt at creation. A REFERENCE like Epic, not a
 	// stored value: resolution lives here so every front-end reads "+1d" the same
@@ -102,7 +110,7 @@ type AddOpts struct {
 
 // requireNonBlankValues applies the blank rule to every list-valued creation
 // flag, so `add -l "a,"` cannot be the door a blank label comes in through
-// after `label --add` closed it. Deps and Repos are covered too: both are
+// after `set --add-label` closed it. Deps and Repos are covered too: both are
 // resolved against existing ids/repos, and a blank there produced a confusing
 // "does not exist" instead of naming the real fault.
 func (o AddOpts) requireNonBlankValues(id string) error {
@@ -168,21 +176,10 @@ func (a *App) uniqueIDExcluding(idx *core.Index, reserved map[string]bool) (stri
 	return "", core.Internalf("", "could not generate a unique id after 100 attempts")
 }
 
-// withDefaultLabel unions a central board's literal `label` tag (if any) into a
-// label set, so `add` on that board carries the tag without an explicit -l.
-// Returns a copy; a no-op when no board label is set or it is already present.
-func (a *App) withDefaultLabel(labels []string) []string {
-	if a.DefaultLabel == "" || slices.Contains(labels, a.DefaultLabel) {
-		return labels
-	}
-	return append(append([]string(nil), labels...), a.DefaultLabel)
-}
-
 // inheritableEpic returns the id of the ONE active epic visible in the board
-// scope, or "" — the box a plain `add` files new work under (the epic mirror of
-// withBoardRepo's repo union: on a board with boxes, every open task must name
-// one — lint's epic-required — so a capture during a declared focus defaults to
-// that focus, disclosed by the CLI and reversed with `set -e ”`). Exactly-one
+// scope, or "" — the epic a plain `add` files new work under (the epic mirror of
+// placeAdd's scope repo: a capture during a declared focus defaults to
+// that focus, disclosed by the CLI and reversed with `set --clear-epic`). Exactly-one
 // is the rule: zero actives means no focus to inherit, and two or more (a
 // multi-repo board) would make furrow GUESS which focus the capture belongs to,
 // which it never does. Pinned-but-inactive channels do not count — pinned is a
@@ -193,7 +190,7 @@ func (a *App) inheritableEpic() string {
 	if a.AutoFilter {
 		scope = a.DefaultRepo
 	}
-	// The boxes alone decide (open, active, in scope — EpicList's own filter
+	// The epics alone decide (open, active, in scope — EpicList's own filter
 	// minus the member stats): going through EpicList read the task index a
 	// second time on every add.
 	epics, err := a.Store.LoadEpics()
@@ -217,14 +214,29 @@ func (a *App) inheritableEpic() string {
 	return found
 }
 
-// withBoardRepo unions the board-scope repo (a pointer's / central board's
-// DefaultRepo) into a task's repos on add — the repos-field mirror of
-// withDefaultLabel. Draft suppresses exactly this union (the task stays a
-// draft); an explicit -r adds to the board repo rather than replacing it,
-// mirroring the old label-union semantics. Returns a copy.
-func (a *App) withBoardRepo(repos []string, draft bool) []string {
-	if draft || a.DefaultRepo == "" || slices.Contains(repos, a.DefaultRepo) {
-		return repos
+// placeAdd decides where a new task belongs and who works it, from the repos
+// an add named (-r, resolved) and the board-scope repo (a pointer's / central
+// board's DefaultRepo — the checkout the add runs in). What the first two arms
+// keep: a task filed here is in a next scoped to this checkout's repo.
+//
+//   - No -r: the task belongs HERE (repos = [scope repo]), as ever.
+//   - An explicit -r is the whole answer to "where does this land": the scope
+//     repo is not added to it. Until v11 it was, so a task filed from one
+//     checkout for another repo listed both and said nowhere which was which.
+//     When the named repos leave the scope repo out, the task is DELEGATED to
+//     it — assignee repo = the scope repo — which is what keeps it in this
+//     checkout's next; the CLI discloses that, and `set --clear-assignee-repo`
+//     hands it to the checkouts of the repos it belongs to. An add that names
+//     its own assignee repo (AddOpts.AssigneeRepo) replaces this one.
+//   - --draft, or no scope repo: nothing is derived.
+func (a *App) placeAdd(repos []string, draft bool) (placed []string, assigneeRepo string) {
+	switch {
+	case draft || a.DefaultRepo == "":
+		return repos, ""
+	case len(repos) == 0:
+		return []string{a.DefaultRepo}, ""
+	case slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, a.DefaultRepo) }):
+		return repos, ""
 	}
-	return append(append([]string(nil), repos...), a.DefaultRepo)
+	return repos, a.DefaultRepo
 }

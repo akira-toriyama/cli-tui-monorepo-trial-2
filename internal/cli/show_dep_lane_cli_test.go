@@ -15,20 +15,20 @@ import (
 // t-3acv: `show` printed `deps: t-xvh65` and `epic: e-k3m9` — ids alone, with
 // no lane and no title — so the one read that gives a WHOLE task was the only
 // place a dep's state could not be seen, and six drill runs plus an independent
-// refutation agent each retyped `dep --list` to get it. The dep rows are now
-// byte-identical to that command's, which is the point: two reads naming the
-// same edge must render it the same way.
+// refutation agent each retyped a second read to get it. The reverse edge
+// prints in the same row shape, which is the point: one edge is drawn one way
+// from either end.
 func TestCLIShowResolvesDepsAndEpicToLaneAndTitle(t *testing.T) {
 	initStore(t)
-	box := addEpic(t, "demo box", "-r", "o/r")
-	upstream := addTask(t, "upstream A", "-r", "o/r", "-s", "icebox")
+	box := addEpic(t, "demo epic", "-r", "o/r")
+	upstream := addTask(t, "upstream A", "-r", "o/r", "--lane", "icebox")
 	settled := addTask(t, "settled B", "-r", "o/r")
 	subject := addTask(t, "downstream C", "-r", "o/r", "-e", box)
 
-	if out, code := run(t, "dep", subject, upstream, settled); code != 0 {
+	if out, code := run(t, "set", subject, "--add-dep", upstream, "--add-dep", settled); code != 0 {
 		t.Fatalf("dep exit %d:\n%s", code, out)
 	}
-	if out, code := run(t, "set", settled, "-s", "done"); code != 0 {
+	if out, code := run(t, "set", settled, "--lane", "done"); code != 0 {
 		t.Fatalf("set done exit %d:\n%s", code, out)
 	}
 
@@ -43,26 +43,21 @@ func TestCLIShowResolvesDepsAndEpicToLaneAndTitle(t *testing.T) {
 		"deps:     1/2 done\n",
 		"  " + upstream + "  [icebox]  upstream A\n",
 		"  " + settled + "  [done]  settled B\n",
-		"epic:     " + box + "  demo box\n",
+		"epic:     " + box + "  demo epic\n",
 	} {
 		if !strings.Contains(human, want) {
 			t.Errorf("show must print %q:\n%s", want, human)
 		}
 	}
 
-	// The rows must be the ones `dep --list` already prints, character for
-	// character — a second spelling of the same edge is the drift this fixes.
-	depList, code := run(t, "dep", subject, "--list")
+	// The reverse edge prints in the same row shape, from the other end: the
+	// subject under the dep's `blocks:`.
+	other, code := run(t, "show", upstream)
 	if code != 0 {
-		t.Fatalf("dep --list exit %d:\n%s", code, depList)
+		t.Fatalf("show exit %d:\n%s", code, other)
 	}
-	for _, row := range []string{
-		"  " + upstream + "  [icebox]  upstream A\n",
-		"  " + settled + "  [done]  settled B\n",
-	} {
-		if !strings.Contains(depList, row) {
-			t.Errorf("dep --list must print the same row %q:\n%s", row, depList)
-		}
+	if want := "blocks:   1\n  " + subject + "  [inbox]  downstream C  ← unblocks on this close\n"; !strings.Contains(other, want) {
+		t.Errorf("show <dep> must print the task waiting on it as %q:\n%s", want, other)
 	}
 }
 
@@ -84,25 +79,25 @@ func TestCLIShowOmitsDepsAndEpicWhenThereAreNone(t *testing.T) {
 	}
 }
 
-// A CLOSED box is annotated and an open one is not — dueDetail's rule, spending
-// the width on the abnormal state. An open box is what every filed task is
+// A CLOSED epic is annotated and an open one is not — dueDetail's rule, spending
+// the width on the abnormal state. An open epic is what every filed task is
 // supposed to have, so saying so on every read would be noise.
 func TestCLIShowAnnotatesOnlyAClosedEpic(t *testing.T) {
 	initStore(t)
-	box := addEpic(t, "retired box", "-r", "o/r")
+	box := addEpic(t, "retired epic", "-r", "o/r")
 	filed := addTask(t, "member", "-r", "o/r", "-e", box)
 
 	human, _ := run(t, "show", filed)
-	if !strings.Contains(human, "epic:     "+box+"  retired box\n") {
-		t.Errorf("an open box carries no state annotation:\n%s", human)
+	if !strings.Contains(human, "epic:     "+box+"  retired epic\n") {
+		t.Errorf("an open epic carries no state annotation:\n%s", human)
 	}
 
 	if out, code := run(t, "epic", "done", box); code != 0 {
 		t.Fatalf("epic done exit %d:\n%s", code, out)
 	}
 	human, _ = run(t, "show", filed)
-	if !strings.Contains(human, "epic:     "+box+"  retired box  (closed)\n") {
-		t.Errorf("a closed box must say so — an open member of one is a defect lint owns:\n%s", human)
+	if !strings.Contains(human, "epic:     "+box+"  retired epic  (closed)\n") {
+		t.Errorf("a closed epic must say so — an open member of one is a defect lint owns:\n%s", human)
 	}
 }
 
@@ -113,9 +108,9 @@ func TestCLIShowAnnotatesOnlyAClosedEpic(t *testing.T) {
 // the JSON side of the one read that gives a whole task.
 func TestCLIShowJSONCarriesTheDerivedFactsLsAlreadyHad(t *testing.T) {
 	initStore(t)
-	upstream := addTask(t, "upstream", "-r", "o/r", "-s", "icebox")
-	subject := addTask(t, "downstream", "-r", "o/r", "-s", "ready")
-	if out, code := run(t, "dep", subject, upstream); code != 0 {
+	upstream := addTask(t, "upstream", "-r", "o/r", "--lane", "icebox")
+	subject := addTask(t, "downstream", "-r", "o/r", "--lane", "ready")
+	if out, code := run(t, "set", subject, "--add-dep", upstream); code != 0 {
 		t.Fatalf("dep exit %d:\n%s", code, out)
 	}
 
@@ -137,18 +132,15 @@ func TestCLIShowJSONCarriesTheDerivedFactsLsAlreadyHad(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%v exit %d:\n%s", args, code, out)
 		}
-		var got []facts
+		var got facts
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatalf("parse %v: %v\n%s", args, err, out)
 		}
-		if len(got) != 1 {
-			t.Fatalf("%v must be a one-element array, got %d:\n%s", args, len(got), out)
-		}
-		if got[0].Actionable {
+		if got.Actionable {
 			t.Errorf("%v: a task waiting on an icebox dep is not actionable:\n%s", args, out)
 		}
-		if len(got[0].BlockedBy) != 1 || got[0].BlockedBy[0] != upstream {
-			t.Errorf("%v: blocked_by must name the undone dep, got %v:\n%s", args, got[0].BlockedBy, out)
+		if len(got.BlockedBy) != 1 || got.BlockedBy[0] != upstream {
+			t.Errorf("%v: blocked_by must name the undone dep, got %v:\n%s", args, got.BlockedBy, out)
 		}
 	}
 
@@ -165,7 +157,7 @@ func TestCLIShowJSONCarriesTheDerivedFactsLsAlreadyHad(t *testing.T) {
 
 	// A task with no deps carries blocked_by [] — never null, the house rule
 	// every other view's derived-facts slice already follows.
-	clean := addTask(t, "clean", "-r", "o/r", "-s", "ready")
+	clean := addTask(t, "clean", "-r", "o/r", "--lane", "ready")
 	out, _ := run(t, "--json", "show", clean, "--no-body")
 	if !strings.Contains(out, `"blocked_by": []`) {
 		t.Errorf("blocked_by must be [] not null:\n%s", out)
@@ -175,16 +167,16 @@ func TestCLIShowJSONCarriesTheDerivedFactsLsAlreadyHad(t *testing.T) {
 	}
 }
 
-// A dep the hot store cannot resolve keeps `dep --list`'s `[?]`: the edge is
+// A dep the hot store cannot resolve prints as `[?]`: the edge is
 // reported rather than dropped, and lint's dep-missing is what calls it a
-// defect. `dep` refuses to CREATE one, `archive` refuses to strand one and
+// defect. `--add-dep` refuses to CREATE one, `archive` refuses to strand one and
 // `unarchive` refuses to restore a dependent without it (t-kw28), so the
 // reachable way in is a hand-edited shard once the target retired alone.
 func TestCLIShowReportsADanglingDepRatherThanDroppingIt(t *testing.T) {
 	initStore(t)
 	subject := addTask(t, "downstream", "-r", "o/r")
 	real := addTask(t, "upstream", "-r", "o/r")
-	if out, code := run(t, "set", real, "-s", "done"); code != 0 {
+	if out, code := run(t, "set", real, "--lane", "done"); code != 0 {
 		t.Fatalf("set done exit %d:\n%s", code, out)
 	}
 	if out, code := run(t, "archive", real, "--yes"); code != 0 {
@@ -197,11 +189,7 @@ func TestCLIShowReportsADanglingDepRatherThanDroppingIt(t *testing.T) {
 		t.Fatalf("show exit %d:\n%s", code, human)
 	}
 	if !strings.Contains(human, "  "+real+"  [?]  \n") {
-		t.Errorf("a dep naming nothing in the hot store keeps dep --list's [?]:\n%s", human)
-	}
-	depList, _ := run(t, "dep", subject, "--list")
-	if !strings.Contains(depList, "  "+real+"  [?]  \n") {
-		t.Errorf("dep --list must render the same dangling row:\n%s", depList)
+		t.Errorf("a dep naming nothing in the hot store prints as [?]:\n%s", human)
 	}
 }
 
@@ -212,23 +200,23 @@ func TestCLIShowReportsADanglingDepRatherThanDroppingIt(t *testing.T) {
 // `show --archived` said [], and the human block printed `deps: 1/1 done`
 // where the archive alone says 0/1. Two reads disagreeing about one task is the
 // defect this change exists to close, so `[?]` is the accepted cost — the
-// honest answer for a snapshot read, and the one `dep --list` gives too (it
+// honest answer for a snapshot read (it
 // will not resolve an archived id at all).
 func TestCLIShowArchivedAgreesWithLsArchived(t *testing.T) {
 	initStore(t)
 	hotDep := addTask(t, "still hot", "-r", "o/r")
 	retired := addTask(t, "retired", "-r", "o/r")
-	if out, code := run(t, "dep", retired, hotDep); code != 0 {
+	if out, code := run(t, "set", retired, "--add-dep", hotDep); code != 0 {
 		t.Fatalf("dep exit %d:\n%s", code, out)
 	}
-	if out, code := run(t, "set", retired, "-s", "done"); code != 0 {
+	if out, code := run(t, "set", retired, "--lane", "done"); code != 0 {
 		t.Fatalf("set done exit %d:\n%s", code, out)
 	}
 	if out, code := run(t, "archive", retired, "--yes"); code != 0 {
 		t.Fatalf("archive exit %d:\n%s", code, out)
 	}
 	// The dep stays hot AND becomes done — the shape that split the two reads.
-	if out, code := run(t, "set", hotDep, "-s", "done"); code != 0 {
+	if out, code := run(t, "set", hotDep, "--lane", "done"); code != 0 {
 		t.Fatalf("set dep done exit %d:\n%s", code, out)
 	}
 
@@ -259,15 +247,12 @@ func TestCLIShowArchivedAgreesWithLsArchived(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("show --archived exit %d:\n%s", code, showOut)
 	}
-	var got []facts
+	var got facts
 	if err := json.Unmarshal([]byte(showOut), &got); err != nil {
 		t.Fatalf("parse show --archived: %v\n%s", err, showOut)
 	}
-	if len(got) != 1 {
-		t.Fatalf("show --archived must be a one-element array:\n%s", showOut)
-	}
-	if got[0].Actionable != want.Actionable || !slices.Equal(got[0].BlockedBy, want.BlockedBy) {
-		t.Errorf("show --archived and ls --archived disagree about %s: show %+v vs ls %+v", retired, got[0], *want)
+	if got.Actionable != want.Actionable || !slices.Equal(got.BlockedBy, want.BlockedBy) {
+		t.Errorf("show --archived and ls --archived disagree about %s: show %+v vs ls %+v", retired, got, *want)
 	}
 
 	// And the human block's tally is the same answer, not a second one: the dep
@@ -277,7 +262,7 @@ func TestCLIShowArchivedAgreesWithLsArchived(t *testing.T) {
 		t.Errorf("the tally counts from the archive snapshot, like blocked_by:\n%s", human)
 	}
 	if !strings.Contains(human, "  "+hotDep+"  [?]  \n") {
-		t.Errorf("a dep outside the snapshot reads [?], as it does in dep --list:\n%s", human)
+		t.Errorf("a dep outside the snapshot reads [?]:\n%s", human)
 	}
 	// A live id is still NOT findable through --archived.
 	if _, code := run(t, "show", hotDep, "--archived"); code == 0 {
@@ -292,11 +277,11 @@ func TestCLIShowArchivedAgreesWithLsArchived(t *testing.T) {
 // `show` owns showTaskView; taskView stays the shared two-field shape.
 func TestCLIBriefNextRowsDidNotInheritShowsDerivedFacts(t *testing.T) {
 	initStore(t)
-	box := addEpic(t, "focus box", "-r", "o/r")
+	box := addEpic(t, "focus epic", "-r", "o/r")
 	if out, code := run(t, "epic", "activate", box); code != 0 {
 		t.Fatalf("epic activate exit %d:\n%s", code, out)
 	}
-	addTask(t, "pick me", "-r", "o/r", "-s", "ready", "-e", box)
+	addTask(t, "pick me", "-r", "o/r", "--lane", "ready", "-e", box)
 
 	out, code := run(t, "--json", "brief")
 	if code != 0 {
@@ -316,20 +301,20 @@ func TestCLIBriefNextRowsDidNotInheritShowsDerivedFacts(t *testing.T) {
 			t.Errorf("brief's next row must not carry %q — that is show's shape, not brief's:\n%s", key, out)
 		}
 	}
-	if _, ok := v.Next[0]["body_text"]; !ok {
-		t.Errorf("brief's next row must still carry body_text:\n%s", out)
+	if _, ok := v.Next[0]["body"]; !ok {
+		t.Errorf("brief's next row must still carry body:\n%s", out)
 	}
 }
 
-// `show --archived` resolves the box title too. Boxes are never archived, so the
+// `show --archived` resolves the epic title too. Epics are never archived, so the
 // membership resolves against the one live epic store — without it the archived
 // read printed a bare id while the hot read printed the title, which is the
 // two-shapes-of-one-command split this change exists to remove.
 func TestCLIShowArchivedResolvesTheEpicTitle(t *testing.T) {
 	initStore(t)
-	box := addEpic(t, "shipped box", "-r", "o/r")
+	box := addEpic(t, "shipped epic", "-r", "o/r")
 	retired := addTask(t, "retired member", "-r", "o/r", "-e", box)
-	if out, code := run(t, "set", retired, "-s", "done"); code != 0 {
+	if out, code := run(t, "set", retired, "--lane", "done"); code != 0 {
 		t.Fatalf("set done exit %d:\n%s", code, out)
 	}
 	if out, code := run(t, "archive", retired, "--yes"); code != 0 {
@@ -340,22 +325,22 @@ func TestCLIShowArchivedResolvesTheEpicTitle(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("show --archived exit %d:\n%s", code, human)
 	}
-	if !strings.Contains(human, "epic:     "+box+"  shipped box\n") {
-		t.Errorf("the archived read resolves the box title like the hot read:\n%s", human)
+	if !strings.Contains(human, "epic:     "+box+"  shipped epic\n") {
+		t.Errorf("the archived read resolves the epic title like the hot read:\n%s", human)
 	}
 }
 
-// Reading a TASK never touched epics/ before the box title was added to the
-// `epic:` line — so an unreadable box store must not turn `show <task>`, the
+// Reading a TASK never touched epics/ before the epic title was added to the
+// `epic:` line — so an unreadable epic store must not turn `show <task>`, the
 // most-used read furrow has, into an exit 2. It degrades to the bare id it
-// printed for nine schema versions. The reads whose ANSWER is the box store
-// still fail: `epic ls`, and `show` given a box ref.
+// printed for nine schema versions. The reads whose ANSWER is the epic store
+// still fail: `epic ls`, and `show` given an epic ref.
 func TestCLIShowDegradesToABareEpicIdWhenTheBoxStoreIsUnreadable(t *testing.T) {
 	initStore(t)
-	box := addEpic(t, "readable box", "-r", "o/r")
+	box := addEpic(t, "readable epic", "-r", "o/r")
 	filed := addTask(t, "member", "-r", "o/r", "-e", box)
 
-	if human, _ := run(t, "show", filed); !strings.Contains(human, "epic:     "+box+"  readable box\n") {
+	if human, _ := run(t, "show", filed); !strings.Contains(human, "epic:     "+box+"  readable epic\n") {
 		t.Fatalf("fixture: the title must resolve before the shard is corrupted:\n%s", human)
 	}
 
@@ -366,18 +351,18 @@ func TestCLIShowDegradesToABareEpicIdWhenTheBoxStoreIsUnreadable(t *testing.T) {
 
 	human, code := run(t, "show", filed)
 	if code != 0 {
-		t.Errorf("a corrupt box shard must not fail a task read (exit %d):\n%s", code, human)
+		t.Errorf("a corrupt epic shard must not fail a task read (exit %d):\n%s", code, human)
 	}
 	if !strings.Contains(human, "epic:     "+box+"\n") {
 		t.Errorf("the epic line falls back to the bare id:\n%s", human)
 	}
 
-	// The reads the box store IS the answer to still surface it.
+	// The reads the epic store IS the answer to still surface it.
 	if _, code := run(t, "epic", "ls"); code == 0 {
 		t.Errorf("epic ls must still report an unreadable shard")
 	}
 	if _, code := run(t, "show", box); code == 0 {
-		t.Errorf("show given a BOX ref must still report an unreadable shard")
+		t.Errorf("show given a EPIC ref must still report an unreadable shard")
 	}
 }
 
@@ -403,10 +388,10 @@ func TestCLIShowDepsTallyNamesTheBoardsDoneLane(t *testing.T) {
 	settled := addTask(t, "settled", "-r", "o/r")
 	pending := addTask(t, "pending", "-r", "o/r")
 	subject := addTask(t, "subject", "-r", "o/r")
-	if out, code := run(t, "dep", subject, settled, pending); code != 0 {
+	if out, code := run(t, "set", subject, "--add-dep", settled, "--add-dep", pending); code != 0 {
 		t.Fatalf("dep exit %d:\n%s", code, out)
 	}
-	if out, code := run(t, "set", settled, "-s", "shipped"); code != 0 {
+	if out, code := run(t, "set", settled, "--lane", "shipped"); code != 0 {
 		t.Fatalf("set shipped exit %d:\n%s", code, out)
 	}
 
@@ -423,50 +408,63 @@ func TestCLIShowDepsTallyNamesTheBoardsDoneLane(t *testing.T) {
 }
 
 // The claim the docs and the cobra Long both make: `show --no-body --json` is
-// key-for-key an `ls --json` row. Pinned on the KEY LIST, not just the values,
-// because that is what lets a caller use the lean batch read in place of a
-// listing. The new keys APPEND in every other shape, so `body_text` keeps the
+// an `ls --json` row, key for key, plus `blocks` — the one fact only `show`
+// computes. Pinned on the KEY LIST, not just the values, because that is what
+// lets a caller use the lean read in place of a listing row. The new keys APPEND in every other shape, so `body` keeps the
 // position it had.
-func TestCLIShowNoBodyJSONIsKeyForKeyAnLsRow(t *testing.T) {
+func TestCLIShowNoBodyJSONIsAnLsRowPlusBlocks(t *testing.T) {
 	initStore(t)
 	dep := addTask(t, "dep", "-r", "o/r")
-	subject := addTask(t, "subject", "-r", "o/r", "-s", "ready")
-	if out, code := run(t, "dep", subject, dep); code != 0 {
+	subject := addTask(t, "subject", "-r", "o/r", "--lane", "ready")
+	if out, code := run(t, "set", subject, "--add-dep", dep); code != 0 {
 		t.Fatalf("dep exit %d:\n%s", code, out)
 	}
 
-	keys := func(raw string, pick func(map[string]any) bool) []string {
+	keysOf := func(r map[string]any) []string {
+		out := make([]string, 0, len(r))
+		for k := range r {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	// ls answers with rows (an array), show with the one object.
+	lsKeys := func(raw string) []string {
 		t.Helper()
 		var rows []map[string]any
 		if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-			t.Fatalf("parse: %v\n%s", err, raw)
+			t.Fatalf("parse ls: %v\n%s", err, raw)
 		}
 		for _, r := range rows {
-			if pick(r) {
-				out := make([]string, 0, len(r))
-				for k := range r {
-					out = append(out, k)
-				}
-				sort.Strings(out)
-				return out
+			if r["id"] == subject {
+				return keysOf(r)
 			}
 		}
 		t.Fatalf("no matching row:\n%s", raw)
 		return nil
 	}
-	isSubject := func(r map[string]any) bool { return r["id"] == subject }
+	showKeys := func(raw string) []string {
+		t.Helper()
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj["id"] != subject {
+			t.Fatalf("parse show: %v\n%s", err, raw)
+		}
+		return keysOf(obj)
+	}
 
 	lsOut, _ := run(t, "--json", "ls")
 	showOut, _ := run(t, "--json", "show", subject, "--no-body")
-	if got, want := keys(showOut, isSubject), keys(lsOut, isSubject); !slices.Equal(got, want) {
-		t.Errorf("show --no-body --json is not key-for-key an ls row:\n show %v\n ls   %v", got, want)
+	want := append(lsKeys(lsOut), "blocks")
+	sort.Strings(want)
+	if got := showKeys(showOut); !slices.Equal(got, want) {
+		t.Errorf("show --no-body --json is not an ls row plus blocks:\n show %v\n want %v", got, want)
 	}
 
-	// With a body, the derived keys append: body_text keeps its place.
+	// With a body, the derived keys append: body keeps its place.
 	full, _ := run(t, "--json", "show", subject)
-	bodyAt := strings.Index(full, `"body_text"`)
+	bodyAt := strings.Index(full, `"body"`)
 	factAt := strings.Index(full, `"actionable"`)
 	if bodyAt < 0 || factAt < 0 || bodyAt > factAt {
-		t.Errorf("the derived keys must come after body_text, not displace it:\n%s", full)
+		t.Errorf("the derived keys must come after body, not displace it:\n%s", full)
 	}
 }

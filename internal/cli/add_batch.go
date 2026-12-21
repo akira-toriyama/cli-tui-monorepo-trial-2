@@ -19,26 +19,29 @@ import (
 
 // batchLine is one NDJSON object of `add --batch`. Pointers and nil slices
 // tell "absent" from "present and empty": an absent scalar falls back to the
-// shared flag, an explicit `"epic": ""` means unfiled on purpose (add's
-// `-e ""`), and a list field unions with the flag's values.
+// shared flag, `"unfiled": true` means no epic on purpose (add's `--unfiled`;
+// an empty `"epic": ""` is refused, as `-e ”` is), and a list field unions
+// with the flag's values.
 type batchLine struct {
 	Key       string       `json:"key"`
 	Title     string       `json:"title"`
-	Status    *string      `json:"status"`
+	Lane      *string      `json:"lane"`
 	Priority  *int         `json:"priority"`
 	Value     *int         `json:"value"`
 	Effort    *int         `json:"effort"`
 	Labels    []string     `json:"labels"`
 	Repos     []string     `json:"repos"`
 	Draft     *bool        `json:"draft"`
+	Assignee  *string      `json:"assignee_repo"`
 	Epic      *string      `json:"epic"`
+	Unfiled   *bool        `json:"unfiled"`
 	Deps      []string     `json:"deps"`
 	Refs      []string     `json:"refs"`
 	Body      *string      `json:"body"`
 	Checklist []batchCheck `json:"checklist"`
 	Due       *string      `json:"due"`
 	Repeat    *string      `json:"repeat"`
-	Anchor    *string      `json:"anchor"`
+	Follows   *string      `json:"follows"`
 }
 
 // batchCheck is one checklist entry of a batch line: a JSON string is an
@@ -87,7 +90,7 @@ func (c *batchCheck) UnmarshalJSON(data []byte) error {
 // batchFields is the closed field vocabulary — the JSON names of batchLine.
 // An unknown field is exit 2 with this list in candidates (config set's
 // rule: a typo must not silently create a task without the field).
-var batchFields = []string{"key", "title", "status", "priority", "value", "effort", "labels", "repos", "draft", "epic", "deps", "refs", "body", "checklist", "due", "repeat", "anchor"}
+var batchFields = []string{"key", "title", "lane", "priority", "value", "effort", "labels", "repos", "draft", "assignee_repo", "epic", "unfiled", "deps", "refs", "body", "checklist", "due", "repeat", "follows"}
 
 // addFromBatch reads NDJSON from src ("-" = stdin, else a path), merges each
 // line over the shared flags, and creates every task in one write through
@@ -116,12 +119,40 @@ func addFromBatch(cmd *cobra.Command, a *app.App, lock func() error, src string,
 	if err != nil {
 		return err
 	}
-	drafted := len(created) > 0 && len(created[0].Repos) == 0
-	warnShadowedDraft(a, shared.Draft, drafted)
+	// A line's own estimate is noted under its line; the flags' — the same
+	// pointer on every line that names none — once, as the flag form's is.
+	flagNoted := map[string]bool{}
+	for i := range created {
+		for _, c := range []struct {
+			field               string
+			asked, flag, stored *int
+		}{
+			{"value", specs[i].Value, shared.Value, created[i].Value},
+			{"effort", specs[i].Effort, shared.Effort, created[i].Effort},
+		} {
+			where := fmt.Sprintf("--batch line %d: ", specs[i].Line)
+			if c.asked == c.flag {
+				if flagNoted[c.field] {
+					continue
+				}
+				flagNoted[c.field], where = true, ""
+			}
+			warnClampAt(where, c.field, c.asked, c.stored)
+		}
+	}
+	// A line that asked for a draft itself (`"draft": true`) got what it asked
+	// for, like the flag: only the others count.
+	unasked := 0
+	for i := range created {
+		if len(created[i].Repos) == 0 && !specs[i].Draft {
+			unasked++
+		}
+	}
+	warnDrafted(a, false, unasked)
 	// Only the lines that named no epic of their own inherited the active one;
 	// a line with an explicit epic is exactly the `-e` case and must not be
 	// disclosed as inherited (a batch of 100 filed lines used to print the
-	// note, naming the last line's box as "the active epic").
+	// note, naming the last line's epic as "the active epic").
 	var inherited []core.Task
 	for i := range created {
 		if specs[i].Epic == "" && !specs[i].NoEpic {
@@ -129,6 +160,16 @@ func addFromBatch(cmd *cobra.Command, a *app.App, lock func() error, src string,
 		}
 	}
 	noteInheritedEpic(cmd, inherited)
+	// Likewise only the lines that named no assignee repo, on the line or by
+	// the shared flag, had one derived.
+	var derived []core.Task
+	for i := range created {
+		if specs[i].AssigneeRepo == "" {
+			derived = append(derived, created[i])
+		}
+	}
+	noteDelegatedHere(app.AddOpts{}, derived)
+	noteEpicOtherRepo(a, taskPtrs(created))
 	warns := noteRepeatBinds(a, created)
 	views := make([]addedTaskView, 0, len(created))
 	for i := range created {
@@ -181,6 +222,25 @@ func parseBatch(r io.Reader, shared app.AddOpts) ([]app.BatchSpec, error) {
 		if strings.TrimSpace(l.Title) == "" {
 			return nil, core.Validationf("", "--batch line %d: title is required", lineNo)
 		}
+		// The line's epic follows the flags' grammar: an empty epic is never
+		// the spelling of "none", and a line names an epic or no epic, not both.
+		switch {
+		case l.Epic != nil && strings.TrimSpace(*l.Epic) == "":
+			return nil, core.Validationf("", "--batch line %d: \"epic\" is empty; name the epic, or write \"unfiled\": true to create the task in none", lineNo)
+		case l.Epic != nil && l.Unfiled != nil && *l.Unfiled:
+			return nil, core.Validationf("", "--batch line %d: \"epic\" and \"unfiled\": true say two different things about the task's epic; write one", lineNo)
+		}
+		// A scalar the line names replaces the shared flag's, so an empty one
+		// would be a clear by another spelling: the flags refuse it, and so
+		// does the line.
+		for _, f := range []struct {
+			name  string
+			value *string
+		}{{"lane", l.Lane}, {"assignee_repo", l.Assignee}, {"due", l.Due}, {"repeat", l.Repeat}, {"follows", l.Follows}} {
+			if f.value != nil && strings.TrimSpace(*f.value) == "" {
+				return nil, core.Validationf("", "--batch line %d: %q is empty; give it a value or leave the key out", lineNo, f.name)
+			}
+		}
 		specs = append(specs, app.BatchSpec{Key: l.Key, AddSpec: app.AddSpec{Title: l.Title, AddOpts: l.merge(shared), Line: lineNo}})
 	}
 	if err := sc.Err(); err != nil {
@@ -193,12 +253,14 @@ func parseBatch(r io.Reader, shared app.AddOpts) ([]app.BatchSpec, error) {
 }
 
 // merge lays the line's fields over the shared flags: a present scalar
-// replaces, a list unions (flag values first), and `"epic": ""` is add's
-// explicit unfiled.
+// replaces, a list unions (flag values first). The epic is one choice with two
+// spellings, so either on the line replaces whichever the flags gave: a
+// line's `epic` files it there under a shared --unfiled, and a line's
+// `"unfiled": true` leaves it in none under a shared -e.
 func (l batchLine) merge(shared app.AddOpts) app.AddOpts {
 	o := shared
-	if l.Status != nil {
-		o.Status = *l.Status
+	if l.Lane != nil {
+		o.Lane = *l.Lane
 	}
 	if l.Priority != nil {
 		p := *l.Priority
@@ -215,9 +277,17 @@ func (l batchLine) merge(shared app.AddOpts) app.AddOpts {
 	if l.Draft != nil {
 		o.Draft = *l.Draft
 	}
+	if l.Assignee != nil {
+		o.AssigneeRepo = *l.Assignee
+	}
 	if l.Epic != nil {
-		o.Epic = *l.Epic
-		o.NoEpic = *l.Epic == ""
+		o.Epic, o.NoEpic = *l.Epic, false
+	}
+	if l.Unfiled != nil {
+		o.NoEpic = *l.Unfiled
+		if *l.Unfiled {
+			o.Epic = ""
+		}
 	}
 	if l.Body != nil {
 		o.Body = *l.Body
@@ -228,8 +298,8 @@ func (l batchLine) merge(shared app.AddOpts) app.AddOpts {
 	if l.Repeat != nil {
 		o.Repeat = *l.Repeat
 	}
-	if l.Anchor != nil {
-		o.Anchor = *l.Anchor
+	if l.Follows != nil {
+		o.Follows = *l.Follows
 	}
 	o.Labels = unionStrings(shared.Labels, l.Labels)
 	o.Repos = unionStrings(shared.Repos, l.Repos)

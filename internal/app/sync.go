@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,11 +30,14 @@ const DefaultSyncMessage = ":card_file_box:(board)= sync via furrow"
 // commit — on a shared board a merely-modified
 // body is otherwise left for its own author (reported in PendingBodies) rather
 // than swept in under the wrong hands. AllBodies commits every dirty body (the
-// pre-scoping sweep), for a checkout you know is yours alone.
+// pre-scoping sweep), for a checkout you know is yours alone. PullOnly runs the
+// pull alone: no auto-commit and no push (see Sync), so the three fields above
+// have nothing to shape and the CLI refuses them beside it.
 type SyncOpts struct {
 	Message   string
 	Bodies    []string
 	AllBodies bool
+	PullOnly  bool
 }
 
 // SyncProgress is the machine-readable record of how far a sync got. It is
@@ -46,7 +50,7 @@ type SyncProgress struct {
 	Pushed    bool `json:"pushed"`    // push completed
 	Conflict  bool `json:"conflict"`  // pull hit conflicts (rebase aborted), or a series fork stopped it before the rebase
 	// Complete is true when the sync SUCCEEDED and left NOTHING behind: no
-	// PendingBodies and no PendingStash. A sync can report pushed=true at exit 0
+	// PendingBodies, no PendingStash and no Unpublished. A sync can report pushed=true at exit 0
 	// and still be incomplete (a modified body deliberately not committed), so
 	// `pushed` alone is not "the board is fully published" — `complete` is the
 	// single key an agent branches on, which is why a failed sync (a conflict, a
@@ -54,9 +58,9 @@ type SyncProgress struct {
 	// lists are. Computed from the final state (see Sync's defer).
 	Complete bool `json:"complete"`
 	// CommittedBodies lists the ids whose bodies/<id>.md this sync committed
-	// (new/seeded bodies, or ones named via -b/--all-bodies). PendingBodies lists
+	// (new/seeded bodies, or ones named via --include-body/--all-bodies). PendingBodies lists
 	// modified bodies deliberately LEFT uncommitted on a shared board — rerun with
-	// -b <id> (or --all-bodies) to push them. Both are omitted when empty.
+	// --include-body <id> (or --all-bodies) to push them. Both are omitted when empty.
 	CommittedBodies []string `json:"committed_bodies,omitempty"`
 	PendingBodies   []string `json:"pending_bodies,omitempty"`
 	// PendingStash lists the autostash entries sitting in `git stash` INSTEAD of in
@@ -71,13 +75,12 @@ type SyncProgress struct {
 	// silently skipped; delete them or move them out to quiet the report. They
 	// are not board content, so they do not affect Complete. Omitted when empty.
 	ForeignFiles []string `json:"foreign_files,omitempty"`
-	// Switches lists the `furrow epic activate` records this sync is publishing —
-	// the switch log's EXIT point. EpicActivate appends each switch to the epic's
-	// body (recordSwitch); sync reads the unpushed commits for those lines, so a
+	// Switches lists the epic activations this sync is publishing — each epic
+	// whose `activated` the pushed commits moved (publishedSwitches) — so a
 	// session that changed focus sees the switch named in its own sync summary
-	// rather than weeks later in a body diff. The risk this catches is not "the
-	// agent switched on purpose" but "the agent read an instruction AS a switch".
-	// Omitted when empty.
+	// rather than weeks later in a diff. The risk this catches is not "the
+	// agent switched on purpose" but "the agent read an instruction AS a
+	// switch". Omitted when empty.
 	Switches []EpicSwitch `json:"switches,omitempty"`
 	// Incoming lists the task changes this sync PULLED in — the other machines'
 	// and CI's board writes, classified from the shard tree-diff between the
@@ -95,6 +98,43 @@ type SyncProgress struct {
 	// write nobody typed — the reader should know the pulled shard is neither
 	// side's verbatim. Omitted when empty.
 	MergedShards []string `json:"merged_shards,omitempty"`
+	// ClaimsLost lists the claim writes of this checkout that did not
+	// survive the pull: another name's claim on the same task met them and
+	// stands (core's mergeClaim says which of two claims does) — in this
+	// sync's own merge, or in the merge another machine ran and this pull
+	// brought in (incomingChanges). A claim cannot conflict — its loser could
+	// never write the winner's value to settle it — so this is where the
+	// loser hears: it does not hold the task it thinks it holds. Omitted when
+	// empty.
+	ClaimsLost []ClaimMerge `json:"claims_lost,omitempty"`
+	// Unpublished is what a pull-only sync (SyncOpts.PullOnly) left in this
+	// checkout that the remote does not have. Such a sync commits and pushes
+	// nothing by request, so without this a checkout holding a day of writes
+	// would report the same clean success as one holding none — and Complete,
+	// the key an agent reads as "fully published", would say true. Nil when the
+	// checkout holds nothing of the kind (always, for a clone that only reads)
+	// and on every plain sync, whose own leftovers are PendingBodies and
+	// PendingStash. Omitted when nil.
+	Unpublished *Unpublished `json:"unpublished,omitempty"`
+}
+
+// Unpublished counts what a plain sync run now would still publish from this
+// checkout: Commits, the branch's commits its upstream lacks once the pull has
+// rebased them, and Files, the changed files under the board a plain sync
+// would commit or list in PendingBodies (a file furrow does not own is not
+// counted, as it is never published).
+type Unpublished struct {
+	Commits int `json:"commits"`
+	Files   int `json:"files"`
+}
+
+// ClaimMerge is one entry of SyncProgress.ClaimsLost: the task, the claim
+// it carries after the pull, and the claim this checkout had written instead
+// (absent when what it wrote was a release).
+type ClaimMerge struct {
+	ID    string      `json:"id"`
+	Claim core.Claim  `json:"claim"`
+	Lost  *core.Claim `json:"lost,omitempty"`
 }
 
 // opRemedy names the exact way out of an in-progress git operation. The generic
@@ -152,6 +192,14 @@ func interruptError(err error, ctxErr error) error {
 // It is a thin git wrapper by design — no daemon, no sync server (see
 // docs/non-goals.md).
 //
+// opts.PullOnly keeps the middle step alone: the pre-flights, the fetch and
+// the rebase run as above (dirty files autostashed around it, local commits
+// replayed), and the sync ends there — nothing is committed and `git push` is
+// never run. A plain sync pushes even with nothing to send, and a remote that
+// takes no push from this clone (a read-only deploy key) refuses the
+// connection itself, so a clone that only reads could not sync at all. What
+// the checkout then still holds is counted in Unpublished.
+//
 // Failure contract: a rebase conflict is first offered to the shard resolver
 // (resolveShardConflicts) — machine-written shards both sides changed in
 // DIFFERENT fields are merged field by field and the rebase continues,
@@ -186,7 +234,9 @@ func (a *App) Sync(ctx context.Context, opts SyncOpts) (p *SyncProgress, err err
 	// summarizes: a failed sync published nothing, whatever it left pending. p
 	// and err are named returns, so the defer sees both (it runs AFTER the
 	// interrupt collapse below — defers are LIFO).
-	defer func() { p.Complete = err == nil && len(p.PendingBodies) == 0 && len(p.PendingStash) == 0 }()
+	defer func() {
+		p.Complete = err == nil && len(p.PendingBodies) == 0 && len(p.PendingStash) == 0 && p.Unpublished == nil
+	}()
 	// Collapse a cancellation artifact into one honest "sync-interrupted" (see
 	// interruptError). The progress object is left intact, so it still reports how
 	// far the sync got before the interrupt.
@@ -229,8 +279,10 @@ func (a *App) Sync(ctx context.Context, opts SyncOpts) (p *SyncProgress, err err
 	if s.spec, err = r.RelPath(a.Dir); err != nil {
 		return p, err
 	}
-	if err := s.autocommit(opts); err != nil {
-		return p, err
+	if !opts.PullOnly {
+		if err := s.autocommit(opts); err != nil {
+			return p, err
+		}
 	}
 
 	// baseHead anchors the incoming report: HEAD after the auto-commit, before
@@ -241,16 +293,30 @@ func (a *App) Sync(ctx context.Context, opts SyncOpts) (p *SyncProgress, err err
 	baseHead := r.Head(ctx)
 	defer func() {
 		if p.Pulled {
-			p.Incoming = a.incomingChanges(ctx, r, s.spec, baseHead)
+			var replaced []ClaimMerge
+			p.Incoming, replaced = a.incomingChanges(ctx, r, s.spec, baseHead)
+			// A claim this sync's own merge overruled is in the list already
+			// (resolveRebaseStop), with what the merge knows about it.
+			for _, c := range replaced {
+				if !slices.ContainsFunc(p.ClaimsLost, func(have ClaimMerge) bool { return have.ID == c.ID }) {
+					p.ClaimsLost = append(p.ClaimsLost, c)
+				}
+			}
 		}
 	}()
 
 	if err := s.pull(); err != nil {
 		return p, err
 	}
+	if opts.PullOnly {
+		// Counted under the lock the pull ran in, so a write in this checkout
+		// cannot land between the rebase and the count.
+		p.Unpublished, err = s.unpublished()
+		return p, err
+	}
 
 	// Between pull and push, @{upstream}..HEAD is exactly what this sync will
-	// publish — the one moment the switch records can be read off the commits.
+	// publish — the one moment the switches can be read off the commits.
 	p.Switches = a.publishedSwitches(ctx, r, s.spec)
 
 	unlock()
@@ -369,19 +435,50 @@ func (s *syncRun) preflight() error {
 		return err
 	}
 	if !tracked {
+		// A branch with no commits has no upstream either, and `git push -u`
+		// alone is not its way out: git refuses to push a branch that has no
+		// commit. `git init`, `furrow init`, `furrow add`, `furrow sync` is the
+		// README's own first minute, and it used to end in git's "no such
+		// branch" as git-failed exit 3 (t-g0s9).
+		_, hasCommit, err := r.LastCommit(ctx)
+		if err != nil {
+			return err
+		}
+		// The push names a remote, and a repository `git init` made has none:
+		// the advice then starts one step earlier, and "origin" is the name
+		// that step gives it. A listing that fails keeps the plain advice.
+		remote, addRemote := "origin", ""
+		if remotes, rerr := r.Remotes(ctx); rerr == nil {
+			switch {
+			case len(remotes) == 0:
+				addRemote = fmt.Sprintf("give this repository a remote, which it does not have (`git -C %s remote add origin <url>`), then ", r.Toplevel())
+			case !slices.Contains(remotes, remote):
+				remote = remotes[0]
+			}
+		}
+		if !hasCommit {
+			return &core.Error{
+				Code: core.CodeValidation,
+				Kind: core.KindSyncNoUpstream,
+				Msg: fmt.Sprintf("branch %s in %s has no commits yet — nothing to pull from or push to, so nothing was committed. "+
+					"sync is the shared-board ritual; a standalone board is backed up by autocommit, not sync. To share this board, "+
+					"%smake the first commit and track a remote branch (`git -C %s commit --allow-empty -m 'first commit'`, then `git -C %s push -u %s %s`), "+
+					"then re-run furrow sync", branch, r.Toplevel(), addRemote, r.Toplevel(), r.Toplevel(), remote, branch),
+			}
+		}
 		return &core.Error{
 			Code: core.CodeValidation,
 			Kind: core.KindSyncNoUpstream,
 			Msg: fmt.Sprintf("branch %s in %s tracks no upstream — nothing to pull from or push to, so nothing was committed. "+
 				"sync is the shared-board ritual; a standalone board is backed up by autocommit, not sync. To share this board, "+
-				"track a remote branch (`git -C %s push -u origin %s`), then re-run furrow sync", branch, r.Toplevel(), r.Toplevel(), branch),
+				"%strack a remote branch (`git -C %s push -u %s %s`), then re-run furrow sync", branch, r.Toplevel(), addRemote, r.Toplevel(), remote, branch),
 		}
 	}
 	return nil
 }
 
 // autocommit is the local half of a sync: partition the dirty paths under the
-// board (partitionSync), refuse a -b id that names no task or epic or a body
+// board (partitionSync), refuse a --include-body id that names no task or epic or a body
 // carrying conflict markers, commit what rides, and rewrite the
 // touched-bodies journal to what is still pending. Sets Committed,
 // CommittedBodies, PendingBodies and ForeignFiles; a refusal here has changed
@@ -392,7 +489,7 @@ func (s *syncRun) autocommit(opts SyncOpts) error {
 	if err != nil {
 		return err
 	}
-	// A -b id that names no task or epic is refused before anything is
+	// A --include-body id that names no task or epic is refused before anything is
 	// committed (it was silently ignored: the operator read "pushed" and the
 	// body they meant stayed pending). The candidates are the modified bodies,
 	// the ones the operator could have meant.
@@ -404,17 +501,16 @@ func (s *syncRun) autocommit(opts SyncOpts) error {
 	// The touched-bodies journal is the cross-process half of bodiesTouched:
 	// ids whose bodies furrow ITSELF wrote (note / edit --body / done --note /
 	// apply) in an earlier process of this checkout. They ride as if named with
-	// -b — furrow's own writes are machine-mediated prose, not a co-located
+	// --include-body — furrow's own writes are machine-mediated prose, not a co-located
 	// operator's WIP — and the journal is rewritten below to only what is
 	// still dirty and uncommitted, so a stale id never lingers.
-	journal := readBodyJournal(ctx, r)
+	journal := readBodyJournal(a.Dir)
 	if len(journal) > 0 {
 		opts.Bodies = append(append([]string(nil), opts.Bodies...), journal...)
 	}
 	if len(changes) == 0 {
-		if len(journal) > 0 {
-			writeBodyJournal(ctx, r, nil) // clean tree: every journaled body is already published
-		}
+		// A clean tree: every journaled body is already published.
+		a.settleBodyJournal(journal, nil)
 		return nil
 	}
 	commitPaths, committedBodies, pendingBodies, foreign := partitionSync(s.spec, changes, opts)
@@ -437,7 +533,7 @@ func (s *syncRun) autocommit(opts SyncOpts) error {
 		// The attribution trailer rides EVERY sync commit, -m included:
 		// self-identification is only worth anything when the writer that
 		// nobody remembers launching also stamps it (see syncTrailer).
-		message += "\n\n" + syncTrailer(ctx, r.Toplevel())
+		message += "\n\n" + syncTrailer(ctx, a.As, r.Toplevel())
 		commit := func() error { return r.Commit(ctx, message, commitPaths...) }
 		switch err := retryTransient(commit, s.sleep, defaultConcurrentWait, r.Toplevel()); {
 		case errors.Is(err, gitrepo.ErrNothingToCommit):
@@ -457,23 +553,31 @@ func (s *syncRun) autocommit(opts SyncOpts) error {
 			delete(a.bodiesTouched, id)
 		}
 	}
-	if len(journal) > 0 {
-		// Keep only what is STILL pending (dirty and uncommitted): a
-		// journaled id that was just committed — or was already clean —
-		// leaves the journal.
-		pending := make(map[string]bool, len(pendingBodies))
-		for _, id := range pendingBodies {
-			pending[id] = true
-		}
-		var keep []string
-		for _, id := range journal {
-			if pending[id] {
-				keep = append(keep, id)
-			}
-		}
-		writeBodyJournal(ctx, r, keep)
-	}
+	// Keep only what is STILL pending (dirty and uncommitted): a journaled id
+	// that was just committed — or was already clean — leaves the journal.
+	a.settleBodyJournal(journal, pendingBodies)
 	return nil
+}
+
+// unpublished counts what a pull-only sync leaves in this checkout that a
+// plain sync would publish (see Unpublished), nil when there is nothing. The
+// files are split by partitionSync, the rule the auto-commit itself uses, so
+// the count cannot drift from what a plain sync would then take or hold back.
+func (s *syncRun) unpublished() (*Unpublished, error) {
+	ahead, _, _, err := s.r.AheadBehind(s.ctx)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := s.r.DirtyChanges(s.ctx, s.spec)
+	if err != nil {
+		return nil, err
+	}
+	commitPaths, _, pendingBodies, _ := partitionSync(s.spec, changes, SyncOpts{})
+	files := len(commitPaths) + len(pendingBodies)
+	if ahead == 0 && files == 0 {
+		return nil, nil
+	}
+	return &Unpublished{Commits: ahead, Files: files}, nil
 }
 
 // pull rides out a concurrent writer's fetch/ref-lock race (transient in a
@@ -615,7 +719,7 @@ func (s *syncRun) refuseSeriesFork() error {
 		"the fork: a field the two sides set differently on another task is found only by the rebase, and stops the " +
 		"next sync with its own message. "
 	if len(settable) > 0 {
-		msg += decideFirst(settable)
+		msg += decideFirst(s.r.Toplevel(), settable)
 	}
 	msg += closeRemedy(s.r.Toplevel(), ds, read)
 	if len(undecoded) > 0 {
@@ -640,15 +744,17 @@ func (s *syncRun) resolveRebaseStop(before map[string]bool, stop error) error {
 	// the end, so the stash probe below still holds). Only a board this
 	// binary may write gets the resolver — a merge is re-encoded with
 	// THIS binary's marshaller, and a stale board (schema-upgrade-required)
-	// is read-only for every other writer too.
+	// takes no write from this binary at all.
 	var merged []string
 	var unresolved []shardConflict
+	var claims []ClaimMerge
 	var merr error
 	if a.Writable() == nil {
-		merged, unresolved, merr = a.resolveShardConflicts(ctx, r, s.spec, stop)
+		merged, unresolved, claims, merr = a.resolveShardConflicts(ctx, r, s.spec, stop)
 	}
 	if merr == nil && len(unresolved) == 0 && ctx.Err() == nil && !r.RebaseInProgress(ctx) {
 		p.MergedShards = appendUnique(p.MergedShards, merged...)
+		p.ClaimsLost = append(p.ClaimsLost, claims...)
 		p.PendingStash, s.stranded = strandedStash(ctx, r, before)
 		p.Pulled = true
 		return nil
@@ -708,7 +814,7 @@ func (s *syncRun) resolveRebaseStop(before map[string]bool, stop error) error {
 	msg := "pull --rebase hit conflicts; the rebase was aborted and the board restored " +
 		"(your local sync commit is intact). Resolve the paths by hand (pull, fix, commit), then re-run furrow sync"
 	if fields != nil {
-		msg = "pull --rebase hit conflicts that no field-wise merge resolves (" + describeConflictFields(fields) +
+		msg = "pull --rebase hit conflicts that no field-wise merge resolves (" + describeConflictValues(fields, conflictValues(unresolved)) +
 			"); the rebase was aborted and the board restored (your local sync commit is intact). "
 		// A task both sides closed is settled whole, by closeRemedy (no command
 		// sets `closed`); every other shard gets the field-wise sentence — and
@@ -723,13 +829,28 @@ func (s *syncRun) resolveRebaseStop(before map[string]bool, stop error) error {
 		switch {
 		case len(disputes) == 0:
 			msg += "Decide those fields: to take the other side's value, set it with a furrow command on this checkout " +
-				"(`git -C <board> show @{u}:<path>` shows it) and re-run furrow sync — the merge then keeps your other " +
-				"fields; to keep yours, the other side has to take it. Shards that differ in other fields merge on their own"
+				"(" + showUpstream(r.Toplevel(), fields) + " prints it) and re-run furrow sync — the merge then keeps your " +
+				"other fields; to keep yours, take theirs that way, then set yours again and sync once more. Shards that " +
+				"differ in other fields merge on their own"
 		case len(settable) == 0:
 			msg += closeRemedy(r.Toplevel(), disputes, read)
 		default:
-			msg += decideFirst(settable) + closeRemedy(r.Toplevel(), disputes, read)
+			msg += decideFirst(r.Toplevel(), settable) + closeRemedy(r.Toplevel(), disputes, read)
 		}
+	}
+	// On a board the arriving upgrade left behind, every step above is one
+	// this binary refuses here (schema-upgrade-required), so the way out is
+	// the upgrade itself.
+	if s.upgradeArrived() {
+		msg = "pull --rebase hit conflicts"
+		if fields != nil {
+			msg += " (" + describeConflictFields(fields) + ")"
+		}
+		msg += "; the rebase was aborted and the board restored (your local sync commit is intact). " +
+			"Upstream's board has been upgraded to this furrow's layout and this checkout's has not, so no furrow " +
+			"command can write here yet: run `furrow upgrade --yes` on this checkout, then `furrow sync` again. " +
+			"That sync merges the shards that differ in other fields, and stops with its own steps if both sides " +
+			"still set one field differently"
 	}
 	if s.stranded {
 		msg = fmt.Sprintf("pull --rebase hit conflicts; the rebase was aborted (your local sync commit is "+
@@ -746,15 +867,34 @@ func (s *syncRun) resolveRebaseStop(before map[string]bool, stop error) error {
 	}
 }
 
-// guardBodyIDs refuses a -b id that names neither a task on the hot board nor
+// upgradeArrived reports the state a sync is in when another machine's
+// `furrow upgrade` is what its pull brought: this checkout's board is behind
+// this binary and upstream's declares the layout this binary writes (the one
+// layout Meta.Readable accepts). Both halves are asked — a board that is
+// behind while upstream is too has had no flag day, and `furrow upgrade`
+// there would start one.
+func (s *syncRun) upgradeArrived() bool {
+	ce := core.AsError(s.a.Writable())
+	if ce == nil || ce.Kind != core.KindSchemaUpgradeRequired {
+		return false
+	}
+	data := s.r.FileAt(s.ctx, "@{upstream}", specJoin(s.spec, "meta.json"))
+	if data == nil {
+		return false
+	}
+	meta, err := core.UnmarshalMeta(data)
+	return err == nil && meta.Readable() == nil
+}
+
+// guardBodyIDs refuses a --include-body id that names neither a task on the hot board nor
 // an epic. Both keep their prose in bodies/<id>.md, and refusing an epic's id
 // left --all-bodies, which sweeps a co-located operator's WIP, as the only way
 // to publish a hand-edited epic body (t-8k4t). An id is matched exactly, never
-// resolved by prefix, title or case: partitionSync matches -b against
+// resolved by prefix, title or case: partitionSync matches --include-body against
 // bodies/<id>.md by name, so a resolved ref would commit nothing and leave the
 // meant body pending, the silent ignore this guard exists to stop. A record is
 // accepted whatever its body's git state, so the retry of a sync that
-// committed the body and then lost its push runs with the same -b. A body no
+// committed the body and then lost its push runs with the same --include-body. A body no
 // record owns (lint's orphan-body) is refused even when it is dirty: it is to
 // be filed or removed, not published as it stands. Validation (exit 2): the
 // flag is wrong, not the board. Candidates are the ids whose tracked bodies
@@ -790,7 +930,7 @@ func (a *App) guardBodyIDs(spec string, changes []gitrepo.Change, ids []string) 
 		Code:       core.CodeValidation,
 		Kind:       core.KindValidation,
 		Subject:    unknown[0],
-		Msg:        fmt.Sprintf("-b names no task or epic on this board: %s — nothing was committed", strings.Join(unknown, ", ")),
+		Msg:        fmt.Sprintf("--include-body names no task or epic on this board: %s — nothing was committed", strings.Join(unknown, ", ")),
 		Candidates: pending,
 	}
 }
@@ -809,6 +949,14 @@ func (p *SyncProgress) SyncSummary() string {
 	if n := len(p.PendingStash); n > 0 {
 		s += fmt.Sprintf(" pending_stash=%d", n)
 	}
+	if u := p.Unpublished; u != nil {
+		if u.Commits > 0 {
+			s += fmt.Sprintf(" unpublished_commits=%d", u.Commits)
+		}
+		if u.Files > 0 {
+			s += fmt.Sprintf(" unpublished_files=%d", u.Files)
+		}
+	}
 	if n := len(p.ForeignFiles); n > 0 {
 		s += fmt.Sprintf(" foreign_files=%d", n)
 	}
@@ -818,14 +966,55 @@ func (p *SyncProgress) SyncSummary() string {
 // decideFirst is the field-wise instruction said in front of closeRemedy when
 // a stop also disputes fields the steps do not take from upstream. One
 // sentence for both stops (the rebase's mixed one, the fork check's).
-func decideFirst(settable map[string][]string) string {
+func decideFirst(top string, settable map[string][]string) string {
 	return "Decide " + describeConflictFields(settable) + " first: to take the other side's value, set it with " +
-		"a furrow command on this checkout (`git -C <board> show @{u}:<path>` shows it); to keep yours, the " +
-		"other side has to take it. "
+		"a furrow command on this checkout (" + showUpstream(top, settable) + " prints it); to keep yours, take " +
+		"theirs now and set yours again after the sync. "
+}
+
+// showUpstream is the command that prints upstream's copy of each refused
+// shard, under closeRemedy's rule: a backticked span runs as it stands, so it
+// carries the real toplevel and paths, never a placeholder.
+func showUpstream(top string, fields map[string][]string) string {
+	paths := make([]string, 0, len(fields))
+	for p := range fields {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for i, p := range paths {
+		paths[i] = fmt.Sprintf("`git -C %s show @{u}:%s`", ShellQuote(top), ShellQuote(p))
+	}
+	return strings.Join(paths, ", ")
+}
+
+// describeConflictValues is describeConflictFields with the two values beside
+// each field — ".furrow/tasks/t-x.json: lane (upstream "done", yours
+// "backlog")" — for the stop that asks the reader to decide between them: the
+// value upstream holds can move between two syncs, and a message that names
+// the field alone reads the same both times. A shard with no values read is
+// rendered as describeConflictFields renders it.
+func describeConflictValues(fields map[string][]string, values map[string]map[string][2]string) string {
+	paths := make([]string, 0, len(fields))
+	for p := range fields {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	parts := make([]string, len(paths))
+	for i, p := range paths {
+		fs := make([]string, len(fields[p]))
+		for j, f := range fields[p] {
+			fs[j] = f
+			if v, ok := values[p][f]; ok {
+				fs[j] = f + " (upstream " + v[0] + ", yours " + v[1] + ")"
+			}
+		}
+		parts[i] = p + ": " + strings.Join(fs, ", ")
+	}
+	return strings.Join(parts, "; ")
 }
 
 // describeConflictFields renders the refused shards for the error line:
-// ".furrow/tasks/t-x.json: title; .furrow/tasks/t-y.json: priority, status".
+// ".furrow/tasks/t-x.json: title; .furrow/tasks/t-y.json: lane, priority".
 func describeConflictFields(fields map[string][]string) string {
 	paths := make([]string, 0, len(fields))
 	for p := range fields {

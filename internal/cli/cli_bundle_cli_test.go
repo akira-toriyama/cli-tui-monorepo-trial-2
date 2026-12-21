@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -35,33 +34,6 @@ func TestBodyFileStdinRefusesEmptyInput(t *testing.T) {
 	}
 	if out, code := runIn(t, "# T\n\nbody\n", "add", "T", "--body-file", "-"); code != 0 {
 		t.Errorf("a real stdin body still adds: %d\n%s", code, out)
-	}
-}
-
-// migrate's human warnings go to stderr under the warning: prefix (they were
-// "warn: …" lines on stdout, between the data rows).
-func TestMigrateWarningsAreStderrWarnings(t *testing.T) {
-	initStore(t)
-	md := filepath.Join(t.TempDir(), "tasks.md")
-	if err := os.WriteFile(md, []byte("### loose task before any lane heading\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	so, se, code := runSplit(t, "migrate", md, "--yes")
-	if code != 0 {
-		t.Fatalf("migrate exit %d\n%s%s", code, so, se)
-	}
-	if strings.Contains(so, "warn") || !strings.Contains(se, "warning: task before any section heading") {
-		t.Errorf("warnings must be stderr warning: lines:\nstdout:\n%s\nstderr:\n%s", so, se)
-	}
-}
-
-// `dep <id> --list --expect-updated x` was silently accepted; --list reads.
-func TestDepListRefusesExpectUpdated(t *testing.T) {
-	initStore(t)
-	id := addTask(t, "x")
-	fe, _ := runErr(t, "dep", id, "--list", "--expect-updated", "2026-01-01T00:00:00Z")
-	if fe == nil || fe.Code != core.CodeValidation || !strings.Contains(fe.Msg, "--list") {
-		t.Errorf("dep --list --expect-updated = %+v; want exit 2", fe)
 	}
 }
 
@@ -103,11 +75,11 @@ func TestStderrLinesCarryAPrefix(t *testing.T) {
 }
 
 // Blank values are refused on every list, in the app: a blank checklist item,
-// `epic set --rm-label ""`, and a blank box repo (which read as repo-unknown).
+// `epic set --rm-label ""`, and a blank epic repo (which read as repo-unknown).
 func TestBlankListValuesAreRefusedEverywhere(t *testing.T) {
 	initStore(t)
 	id := addTask(t, "x")
-	box := addEpic(t, "box", "-r", "o/r")
+	box := addEpic(t, "epic", "-r", "o/r")
 	// "" is dropped by the flag parser (the CLI names the empty flag), " " reaches
 	// the app (which names the blank value); both are exit 2 naming the flag.
 	for _, args := range [][]string{

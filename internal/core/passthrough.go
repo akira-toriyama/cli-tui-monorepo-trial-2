@@ -41,6 +41,48 @@ import (
 // written by a current binary byte-identical to what it has always written.
 type extras map[string]json.RawMessage
 
+// takeString removes the parked key named key and returns its value, when
+// that value is a JSON string; any other value stays parked. It is how a
+// layout conversion consumes a key the new layout no longer has (see
+// Task.ConvertV13). The match is encoding/json's own (a simple case fold),
+// since that is how the older furrow read the key into its field.
+func (x *extras) takeString(key string) (string, bool) {
+	for k, raw := range *x {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		var v string
+		if json.Unmarshal(raw, &v) != nil {
+			return "", false
+		}
+		delete(*x, k)
+		if len(*x) == 0 {
+			*x = nil
+		}
+		return v, true
+	}
+	return "", false
+}
+
+// drop removes the parked key named key, whatever its value, and reports
+// whether it held one (anything but a JSON null). It is how a layout
+// conversion discards a key the new layout no longer has and has nowhere to
+// carry (see Task.ConvertV13's `reviewed`). The match is takeString's.
+func (x *extras) drop(key string) (held, found bool) {
+	for k, raw := range *x {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		held = held || strings.TrimSpace(string(raw)) != "null"
+		found = true
+		delete(*x, k)
+	}
+	if len(*x) == 0 {
+		*x = nil
+	}
+	return held, found
+}
+
 // knownNames returns the json key names a struct type declares, so unmarshalling
 // can tell "a field I know" from "a field from the future". Derived by reflection
 // rather than hand-listed: a hand-list would drift the moment someone adds a
@@ -74,11 +116,11 @@ func knownNames(v any) []string {
 // the obvious strings.ToLower over a set: lowercasing and case-FOLDING are not the
 // same function, and they disagree in both directions.
 //
-//   - json folds it, ToLower does not — "statuſ" (U+017F LATIN SMALL LETTER LONG S)
-//     is fed to Task.Status by json, while ToLower leaves it unequal to "status". A
-//     ToLower set parks it, the shard then carries BOTH "status" and "statuſ", and
+//   - json folds it, ToLower does not — "depſ" (U+017F LATIN SMALL LETTER LONG S)
+//     is fed to Task.Deps by json, while ToLower leaves it unequal to "deps". A
+//     ToLower set parks it, the shard then carries BOTH "deps" and "depſ", and
 //     extras are re-emitted LAST — so the stale copy wins on the next read and
-//     `furrow move` never takes. The task is wedged in a lane forever.
+//     a removed dep comes back. The task waits on that edge forever.
 //   - ToLower folds it, json does not — "İd" (U+0130 LATIN CAPITAL LETTER I WITH
 //     DOT ABOVE) lowercases to "id", but its SimpleFold orbit is empty, so json
 //     never matches it. A ToLower set calls it known and DROPS it while Task.ID
@@ -201,12 +243,11 @@ func spliceExtras(obj []byte, extras extras) ([]byte, error) {
 
 var (
 	taskKnownKeys = knownNames(Task{})
-	repoKnownKeys = knownNames(RepoRecord{})
 	epicKnownKeys = knownNames(Epic{})
 	metaKnownKeys = knownNames(Meta{})
 )
 
-// THE CONTRACT the four carriers (Task, Epic, RepoRecord, Meta) point at:
+// THE CONTRACT the three carriers (Task, Epic, Meta) point at:
 // `extras` holds the top-level keys this binary does not know — a field
 // written by a NEWER furrow that did not bump SchemaVersion, so no version
 // gate fired; without the carrier one ordinary write would silently destroy
@@ -220,7 +261,7 @@ var (
 //
 // NOTE ON WHY THIS IS NOT A MarshalJSON METHOD: a MarshalJSON on Task would be
 // PROMOTED to every struct that embeds it — and internal/cli's --json views embed
-// core.Task to add body_text / snippet / reason / mentioned_by beside it. Go would
+// core.Task to add body / snippet / reason / mentioned_by beside it. Go would
 // then use the promoted method for the OUTER struct and silently drop every
 // sibling field. So the splice happens here, on the store's write path, where the
 // data actually lives. A consequence, deliberately accepted: the CLI's --json view
@@ -243,34 +284,28 @@ func encodeCanonicalWithExtras(v any, extras extras) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// extrasStringValue decodes the extras value under EXACTLY this key as a JSON
-// string. ok is false when the key is absent; isString is false when it is
-// present but not a JSON string — the caller then leaves it alone, because a
-// value we cannot read is a value we must not consume. It lives here (not in
-// migrate_v6.go) because decoding a shard's bytes is this file's monopoly:
-// check-marshal-singlepath.sh guards every other file against encoding/json.
-//
-// The lookup is deliberately exact, not EqualFold: v5's own marshaller wrote
-// the retired keys canonically ("type", "parent"), so a case-variant can only
-// come from a hand edit — and those stay parked, where lint's
-// unknown-shard-key makes them a human's decision instead of a guess.
-func extrasStringValue(e extras, key string) (val string, ok, isString bool) {
-	raw, present := e[key]
-	if !present {
-		return "", false, false
-	}
-	val, isString = rawString(raw)
-	return val, true, isString
-}
-
 // rawString decodes one raw value as a JSON string; ok is false for null or
-// any non-string value. The one string decoder for shard values, shared by
-// extrasStringValue and the merge's timestamp reads (merge.go).
+// any non-string value. The one string decoder for shard values, used by the
+// merge's timestamp reads (merge.go).
 func rawString(raw json.RawMessage) (s string, ok bool) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return "", false
 	}
 	return s, true
+}
+
+// rawClaim decodes one raw value as a task's `claim`. held is false for an
+// absent key or a null — nobody holds the task on that side — and ok is false
+// for a value that is neither that nor a claim with a holder and a deadline.
+// The one claim decoder for shard values, used by the merge (merge.go).
+func rawClaim(raw json.RawMessage) (c Claim, held, ok bool) {
+	if raw == nil || strings.TrimSpace(string(raw)) == "null" {
+		return Claim{}, false, true
+	}
+	if err := json.Unmarshal(raw, &c); err != nil || c.By == "" || c.Until.IsZero() {
+		return Claim{}, false, false
+	}
+	return c, true, true
 }
 
 // extraKeys names the unknown keys a record arrived with, sorted; nil when there
@@ -290,16 +325,13 @@ func extraKeys(e extras) []string {
 // all of them are machine-written, and all declare additionalProperties: true
 // in their published schema — so `furrow lint` (internal/app.Lint) is the only
 // thing left that can say "this key is preserved, but IGNORED". A type that
-// parked unknown keys without an accessor would hide a typo in meta.json, a repo
-// review shard, or an epic from every tool furrow has — where "forever" ends
+// parked unknown keys without an accessor would hide a typo in meta.json or
+// an epic from every tool furrow has — where "forever" ends
 // only at the operator's own `furrow tidy --unknown-keys`.
 func (t *Task) ExtraKeys() []string { return extraKeys(t.extras) }
 
 // ExtraKeys reports the keys meta.json carried that furrow does not know.
 func (m *Meta) ExtraKeys() []string { return extraKeys(m.extras) }
-
-// ExtraKeys reports the keys this repo review shard carried that furrow does not know.
-func (r *RepoRecord) ExtraKeys() []string { return extraKeys(r.extras) }
 
 // ExtraKeys reports the keys this epic shard carried that furrow does not know.
 func (e *Epic) ExtraKeys() []string { return extraKeys(e.extras) }
@@ -323,9 +355,6 @@ func (t *Task) ClearExtras() []string { return clearExtras(&t.extras) }
 
 // ClearExtras drops meta.json's unknown keys — see Task.ClearExtras.
 func (m *Meta) ClearExtras() []string { return clearExtras(&m.extras) }
-
-// ClearExtras drops this repo review shard's unknown keys — see Task.ClearExtras.
-func (r *RepoRecord) ClearExtras() []string { return clearExtras(&r.extras) }
 
 // ClearExtras drops this epic shard's unknown keys — see Task.ClearExtras.
 func (e *Epic) ClearExtras() []string { return clearExtras(&e.extras) }

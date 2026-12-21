@@ -52,22 +52,22 @@ func TestAddBodyDashRejectsStdinFlag(t *testing.T) {
 // TestAddStdinErrorsKeepCandidates: a bulk add's closed-vocabulary failure must
 // reach the caller in the SAME shape as the single-item one — exit 2 WITH the
 // vocabulary in `candidates` — plus the context saying which line failed.
-// It used to rebuild the message by hand, so `add --stdin -s ghots` gave an
-// agent a bare sentence to regex while `add -s ghots` handed it the array.
+// It used to rebuild the message by hand, so `add --stdin --lane ghots` gave an
+// agent a bare sentence to regex while `add --lane ghots` handed it the array.
 func TestAddStdinErrorsKeepCandidates(t *testing.T) {
 	initStore(t)
-	// A box has to exist for an unknown -e to have anything to SUGGEST: epic
+	// An epic has to exist for an unknown -e to have anything to SUGGEST: epic
 	// candidates are the board's ids, not a compiled-in vocabulary, so on an empty
 	// board an honest answer is an empty list.
-	if _, code := run(t, "epic", "add", "seed box"); code != 0 {
+	if _, code := run(t, "epic", "add", "seed epic"); code != 0 {
 		t.Fatalf("seed epic: exit %d", code)
 	}
 	for _, tc := range []struct {
 		name string
 		args []string
 	}{
-		{"unknown lane", []string{"add", "--stdin", "-s", "ghots"}},
-		{"unknown epic", []string{"add", "--stdin", "-e", "no-such-box"}},
+		{"unknown lane", []string{"add", "--stdin", "--lane", "ghots"}},
+		{"unknown epic", []string{"add", "--stdin", "-e", "no-such-epic"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fe, out := runErrIn(t, "bulk title\n", tc.args...)

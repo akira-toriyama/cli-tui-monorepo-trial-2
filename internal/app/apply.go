@@ -22,37 +22,54 @@ const (
 // opened. It is overridable (--open-lane) for non-default lane schemes.
 const DefaultOpenLane = "in-progress"
 
-// directive is one `SetStatus-task:` line parsed from PR/commit text. Link is
+// DirectiveKeyword is the one keyword a directive line starts with. There is
+// no second spelling: a task's lane was `status` until schema v13 and the
+// footer was named for it, and the old keyword is not read.
+const DirectiveKeyword = "SetLane-task"
+
+// directive is one `SetLane-task:` line parsed from PR/commit text. Link is
 // the first token verbatim (a body-file URL or a bare id); ID is the task id
 // pulled out of it; Lane is the optional merge-target lane (empty = annotate
-// only, the GTD "just referenced" case).
+// only, the GTD "just referenced" case). Unreadable marks a line that has a
+// directive's shape and is not one (directiveShape); it carries Raw alone.
 type directive struct {
-	Link string
-	ID   string
-	Lane string
-	Raw  string
+	Link       string
+	ID         string
+	Lane       string
+	Raw        string
+	Unreadable bool
 }
 
 var (
-	// directiveRe matches a `SetStatus-task:` line (case-insensitive key,
-	// tolerant of leading markdown list/quote markers) and captures the rest.
-	directiveRe = regexp.MustCompile(`(?im)^[ \t>*-]*SetStatus-task:[ \t]*(.+?)[ \t]*$`)
+	// directiveShape matches a line that reads as a directive to its author: a
+	// first word that starts with `Set` and contains `-task`, then a colon
+	// (tolerant of leading markdown list/quote markers, case-insensitive). It
+	// captures the word, the blanks before the colon and the rest. Only the
+	// word DirectiveKeyword with the colon directly after it and a task named
+	// IS a directive; every other match is reported, not skipped. A misspelt
+	// keyword used to match nothing at all, so the apply said "no directives
+	// found", exited 0, and the PR merged with its task left where it was.
+	directiveShape = regexp.MustCompile(`(?im)^[ \t>*-]*(Set[^\s:]*-task[^\s:]*)([ \t]*):[ \t]*(.*?)[ \t]*$`)
 	// idFromLink pulls the body-file stem out of a .../bodies/<id>.md link. It is
 	// prefix-agnostic (does not assume "t-") since the store owns the id format.
 	idFromLink = regexp.MustCompile(`/bodies/([A-Za-z0-9_-]+)\.md`)
 )
 
-// parseDirectives extracts every SetStatus-task directive from arbitrary text
-// (a PR body, a commit message). The id is taken from a /bodies/<id>.md link,
-// else the first token verbatim (a bare id). Lines with no payload are skipped.
+// parseDirectives extracts every directive-shaped line from arbitrary text (a
+// PR body, a commit message), in the order written. The id is taken from a
+// /bodies/<id>.md link, else the first token verbatim (a bare id). A line
+// that does not start with `Set` is prose and is never looked at.
 func parseDirectives(text string) []directive {
 	var out []directive
-	for _, m := range directiveRe.FindAllStringSubmatch(text, -1) {
-		fields := strings.Fields(m[1])
-		if len(fields) == 0 {
+	for _, m := range directiveShape.FindAllStringSubmatch(text, -1) {
+		d := directive{Raw: strings.TrimSpace(m[0])}
+		fields := strings.Fields(m[3])
+		if !strings.EqualFold(m[1], DirectiveKeyword) || m[2] != "" || len(fields) == 0 {
+			d.Unreadable = true
+			out = append(out, d)
 			continue
 		}
-		d := directive{Link: fields[0], Raw: strings.TrimSpace(m[0])}
+		d.Link = fields[0]
 		if len(fields) >= 2 {
 			d.Lane = fields[1]
 		}
@@ -68,13 +85,20 @@ func parseDirectives(text string) []directive {
 
 // ApplyOutcome is what happened for one directive (one row of JSON output).
 type ApplyOutcome struct {
-	ID     string `json:"id"`
-	Lane   string `json:"lane,omitempty"`  // the directive's merge-target lane
-	Action string `json:"action"`          // moved | annotated | skipped | error
-	To     string `json:"to,omitempty"`    // the task's lane after a lane-naming directive: moved to, or stayed in
-	Note   string `json:"note,omitempty"`  // body line appended (if any)
-	Error  string `json:"error,omitempty"` // message when Action == error
-	Code   int    `json:"code,omitempty"`  // furrow exit code for this directive's error
+	// ID is the task the directive names. A line that has a directive's shape
+	// and is not one names no task: its outcome has no id, and its message
+	// quotes the line.
+	ID     string `json:"id,omitempty"`
+	Lane   string `json:"lane,omitempty"` // the directive's merge-target lane
+	Action string `json:"action"`         // moved | annotated | skipped | error
+	To     string `json:"to,omitempty"`   // the task's lane after a lane-naming directive: moved to, or stayed in
+	Note   string `json:"note,omitempty"` // body line appended (if any)
+	// A failed directive (Action == error) is reported the way a failed
+	// command is: the error's kind to branch on, its message to read, and the
+	// exit code that error would have been on its own.
+	Kind  string `json:"kind,omitempty"`
+	Error string `json:"message,omitempty"`
+	Code  int    `json:"exit,omitempty"`
 	// Candidates carries the concrete alternatives when a directive's error
 	// almost resolved (an unknown lane → the configured lanes), so an agent
 	// triaging a batch branches on the array rather than regexing the message.
@@ -83,7 +107,7 @@ type ApplyOutcome struct {
 	// the same shape `done` puts on its envelope. Without it the CI that closes a
 	// task on merge would create the next occurrence and say nothing, and the
 	// only trace would be a task appearing out of nowhere in someone's next sync.
-	Repeat *RepeatReport `json:"repeat,omitempty"`
+	Repeat *RepeatReport `json:"repeat_report,omitempty"`
 	// WillRepeat is a DRY-RUN close's Repeat folded to a flag: the close the
 	// fork ran minted an occurrence. A dry run never carries Repeat — the id the
 	// fork drew is not the id the real apply will draw — but reporting the close
@@ -100,7 +124,7 @@ type ApplyOutcome struct {
 	// was (one of the Kept* reasons; empty = nothing was held back). Without it a
 	// kept directive read as "annotated", indistinguishable from a lane-less
 	// footer, and the footer's author could not tell their lane was not applied.
-	Kept string `json:"kept,omitempty"`
+	Kept string `json:"kept_reason,omitempty"`
 }
 
 // Kept reasons — a closed set; ApplyDirectives has the rule each one names.
@@ -144,7 +168,7 @@ func (r ApplyResult) WorstCode() int {
 	return worst
 }
 
-// ApplyDirectives parses SetStatus-task directives from text and applies them to
+// ApplyDirectives parses SetLane-task directives from text and applies them to
 // the store per mode. A directive's lane is its task's MERGE TARGET — where the
 // task should be once the PR lands; no lane = annotate only:
 //
@@ -167,21 +191,22 @@ func (r ApplyResult) WorstCode() int {
 //
 // When ref is non-empty each touched task gets a one-line body annotation
 // recording the ref + event, deduped by exact line so re-runs are idempotent.
-// Validation (unknown id/lane) is per-directive and non-fatal: invalid directives
-// are reported with a non-zero Code while valid ones still apply. A returned
-// error is reserved for IO failures (the store layer).
+// Validation (an unknown id or lane, a line that has a directive's shape and
+// is not one) is per-directive and non-fatal: invalid directives are reported
+// with a non-zero Code while valid ones still apply. A returned error is
+// reserved for IO failures (the store layer).
 func (a *App) ApplyDirectives(text, ref string, mode ApplyMode, openLane string) (ApplyResult, error) {
 	return a.applyDirectives(text, ref, mode, openLane)
 }
 
 // PreviewDirectives is ApplyDirectives run on a preview fork (previewFork), so
-// a write-time refusal — session-busy, a refused close, a board that needs
+// a write-time refusal — a refused close, a board that needs
 // `furrow upgrade` — is the outcome the real apply records, never a projected
 // "moved"; a second copy of the apply's rules is what let them diverge. It is
 // the local gate a PR author runs BEFORE `gh pr create`, where the CI apply is
 // non-blocking and a bad footer is otherwise noticed only after the merge did
-// not move the lane. The verdict is as of the preview: the session registry
-// and whether a bounded rule repeats or completes can change before the apply.
+// not move the lane. The verdict is as of the preview: whether a bounded rule
+// repeats or completes can change before the apply.
 func (a *App) PreviewDirectives(text, ref string, mode ApplyMode, openLane string) (ApplyResult, error) {
 	res, err := a.previewFork().applyDirectives(text, ref, mode, openLane)
 	res.DryRun = true
@@ -215,8 +240,8 @@ func (a *App) applyDirectives(text, ref string, mode ApplyMode, openLane string)
 
 		t, i := idx.Find(d.ID)
 		switch {
-		case d.ID == "":
-			fail(&out, core.Validationf("", "could not parse a task id from %q", d.Link))
+		case d.Unreadable:
+			fail(&out, core.Validationf("", "%q is not a directive and moved no task: a directive is `%s: <body URL or id> [<lane>]`", d.Raw, DirectiveKeyword))
 		case i < 0:
 			fail(&out, a.notFoundTask(d.ID))
 		case d.Lane != "" && !a.Cfg.IsLane(d.Lane):
@@ -231,10 +256,10 @@ func (a *App) applyDirectives(text, ref string, mode ApplyMode, openLane string)
 	return res, nil
 }
 
-// applyOne performs the status move (if any) and body annotation for a single
+// applyOne performs the lane move (if any) and body annotation for a single
 // validated directive, recording the result in out. A refusal of the move —
-// validation, or one the write raises (session-busy, a refused close, a
-// read-only board) — is recorded in out and skips the annotation; any other
+// validation, or one the write raises (a refused close, a read-only
+// board) — is recorded in out and skips the annotation; any other
 // error, and any error of the annotation, is returned and aborts the run.
 // There is no dry-run branch here: PreviewDirectives runs this same code on a
 // fork, which is what keeps a preview from promising a move the write refuses.
@@ -245,10 +270,10 @@ func (a *App) applyOne(out *ApplyOutcome, t *core.Task, d directive, ref string,
 		// annotate only
 	case mode == OnMerge:
 		target = d.Lane
-		if a.Cfg.IsTerminal(t.Status) && !a.Cfg.IsTerminal(d.Lane) {
+		if a.Cfg.IsTerminal(t.Lane) && !a.Cfg.IsTerminal(d.Lane) {
 			target, out.Kept = "", KeptTaskTerminal
 		}
-	case a.Cfg.IsTerminal(t.Status):
+	case a.Cfg.IsTerminal(t.Lane):
 		out.Kept = KeptTaskTerminal
 	case !a.Cfg.IsLane(openLane):
 		fail(out, &core.Error{
@@ -265,16 +290,16 @@ func (a *App) applyOne(out *ApplyOutcome, t *core.Task, d directive, ref string,
 		}
 	}
 	if out.Kept != "" {
-		out.To = t.Status
+		out.To = t.Lane
 	}
 
 	switch {
-	case target == "" || t.Status == target:
+	case target == "" || t.Lane == target:
 		// No lane change needed. When already in the target lane, skip the move
 		// so a re-run (or a no-op event) doesn't churn the `updated` stamp or the
 		// tracker's git history — keeping `apply` truly idempotent.
 		if target != "" {
-			out.To = t.Status
+			out.To = t.Lane
 		}
 	default:
 		moved, rep, err := a.moveOne(d.ID, target)
@@ -285,7 +310,7 @@ func (a *App) applyOne(out *ApplyOutcome, t *core.Task, d directive, ref string,
 			fail(out, err)
 			return nil
 		}
-		out.Action, out.To, out.Repeat = "moved", moved.Status, rep
+		out.Action, out.To, out.Repeat = "moved", moved.Lane, rep
 	}
 
 	if ref != "" {
@@ -333,6 +358,10 @@ func (a *App) openKeeps(target, openLane string) string {
 // to the outcome so a batch consumer branches on the array, not the prose.
 func fail(out *ApplyOutcome, err error) {
 	out.Action = "error"
+	out.Kind = core.KindForCode(core.Code(core.ExitCode(err)))
+	if fe := core.AsError(err); fe != nil && fe.Kind != "" {
+		out.Kind = fe.Kind
+	}
 	out.Error = err.Error()
 	out.Code = core.ExitCode(err)
 	if fe := core.AsError(err); fe != nil && len(fe.Candidates) > 0 {

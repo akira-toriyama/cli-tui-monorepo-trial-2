@@ -30,14 +30,18 @@ const (
 	KindValidation = "validation" // bad usage or invalid input — fix the args, do not retry (exit 2)
 	KindInternal   = "internal"   // an unclassified internal / IO failure (exit 3)
 
+	KindApplyFailed           = "apply-failed"            // `furrow apply` ran and at least one directive failed; stdout's report names each (exit 1)
 	KindBoardBusy             = "board-busy"              // another furrow process on this machine held the board's write lock past the wait; nothing was read or written — retryable (exit 3)
 	KindBodyConflictMarker    = "body-conflict-marker"    // a body still carries git conflict markers; refuse to commit it
-	KindDoctorUnhealthy       = "doctor-unhealthy"        // `furrow doctor` found problems (exit 1, shared with not-found)
+	KindClaimHeld             = "claim-held"              // `claim` on a task another name's claim holds; details.claim is that claim {by, until} (exit 2)
+	KindClaimUnnamed          = "claim-unnamed"           // `claim` or `release` ran with no usable name in FURROW_AS; details.env names the variable (exit 2)
+	KindDoctorUnhealthy       = "doctor-unhealthy"        // `furrow doctor` ran and found problems (exit 1)
 	KindEpicActiveClash       = "epic-active-clash"       // another epic already holds this repo's active slot
-	KindEpicAmbiguous         = "epic-ambiguous"          // an epic ref matched several boxes; candidates carries them
-	KindEpicNotFound          = "epic-not-found"          // an epic ref resolved to no box
+	KindEpicAmbiguous         = "epic-ambiguous"          // an epic ref matched several epics; candidates carries them
+	KindEpicNotFound          = "epic-not-found"          // an epic ref resolved to no epic
 	KindGitFailed             = "git-failed"              // a git invocation failed; the message names the command
 	KindGitMissing            = "git-missing"             // git itself is not on PATH
+	KindLintErrors            = "lint-errors"             // `furrow lint` ran and found errors; stdout lists them (exit 1)
 	KindNoGitRepo             = "no-git-repo"             // the board dir is not inside a git repository
 	KindQueryParse            = "query-parse"             // -q query failed to parse
 	KindQueryType             = "query-type"              // -q term used a value form the field does not take
@@ -47,8 +51,9 @@ const (
 	KindRepoAmbiguous         = "repo-ambiguous"          // a repo short name matched several repos; candidates carries them
 	KindRepoUnknown           = "repo-unknown"            // a repo arg matched no known repo
 	KindSchemaTooNew          = "schema-too-new"          // the BOARD is ahead of this binary — update furrow (exit 3)
+	KindSchemaTooOld          = "schema-too-old"          // the board is below the layout `furrow upgrade` starts from — raise it with an older furrow first (exit 2)
 	KindSchemaUpgradeRequired = "schema-upgrade-required" // the board is behind this binary — run `furrow upgrade` (exit 2)
-	KindSessionBusy           = "session-busy"            // the write touches a repo an earlier, still-working session occupies (exit 2)
+	KindStaleRead             = "stale-read"              // `edit --expect-updated`: the task's or epic's `updated` is not the stamp the caller read; nothing was written — read it again and redo the edit; details carries {expected, actual} (exit 2)
 	KindSyncBusy              = "sync-busy"               // a concurrent writer's rebase is still in flight — retryable
 	KindSyncConflict          = "sync-conflict"           // the pull rebase hit real conflicts; details.paths names them
 	KindSyncDetachedHead      = "sync-detached-head"      // HEAD is not on a branch: a sync commit would be orphaned; check one out
@@ -72,14 +77,18 @@ var errorKinds = map[string]bool{
 	KindValidation: true,
 	KindInternal:   true,
 
+	KindApplyFailed:           true,
 	KindBoardBusy:             true,
 	KindBodyConflictMarker:    true,
+	KindClaimHeld:             true,
+	KindClaimUnnamed:          true,
 	KindDoctorUnhealthy:       true,
 	KindEpicActiveClash:       true,
 	KindEpicAmbiguous:         true,
 	KindEpicNotFound:          true,
 	KindGitFailed:             true,
 	KindGitMissing:            true,
+	KindLintErrors:            true,
 	KindNoGitRepo:             true,
 	KindQueryParse:            true,
 	KindQueryType:             true,
@@ -89,8 +98,9 @@ var errorKinds = map[string]bool{
 	KindRepoAmbiguous:         true,
 	KindRepoUnknown:           true,
 	KindSchemaTooNew:          true,
+	KindSchemaTooOld:          true,
 	KindSchemaUpgradeRequired: true,
-	KindSessionBusy:           true,
+	KindStaleRead:             true,
 	KindSyncBusy:              true,
 	KindSyncConflict:          true,
 	KindSyncDetachedHead:      true,

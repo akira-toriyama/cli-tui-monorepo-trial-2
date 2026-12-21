@@ -57,7 +57,7 @@ func endOfLocalDay(t *testing.T, s string, y int, m time.Month, d int) bool {
 
 func TestCLIDueRoundTrip(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "check the nightly run", "-s", "waiting", "-r", "o/r", "--due", "2126-08-04T10:30")
+	id := addTask(t, "check the nightly run", "--lane", "waiting", "-r", "o/r", "--due", "2126-08-04T10:30")
 
 	out, code := run(t, "--json", "show", id)
 	if code != 0 {
@@ -66,7 +66,7 @@ func TestCLIDueRoundTrip(t *testing.T) {
 	var task struct {
 		Due string `json:"due"`
 	}
-	if err := json.Unmarshal(showOne(t, out), &task); err != nil {
+	if err := json.Unmarshal([]byte(out), &task); err != nil {
 		t.Fatalf("parse show --json: %v\n%s", err, out)
 	}
 	// The wire form is the same UTC RFC3339 every other timestamp uses.
@@ -105,7 +105,7 @@ func TestCLIDueRoundTrip(t *testing.T) {
 func TestCLIDueDateOnlyIsEndOfDay(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
-	addTask(t, "promised today", "-s", "waiting", "-r", "o/r", "--due", dayOffset(t, 0))
+	addTask(t, "promised today", "--lane", "waiting", "-r", "o/r", "--due", dayOffset(t, 0))
 
 	out, code := run(t, "lint")
 	if code != 0 {
@@ -118,14 +118,14 @@ func TestCLIDueDateOnlyIsEndOfDay(t *testing.T) {
 		t.Errorf("a task due today must not be overdue:\n%s", out)
 	}
 
-	// Yesterday, on the other hand, is an ERROR — lint exits 2.
-	late := addTask(t, "promised yesterday", "-s", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
+	// Yesterday, on the other hand, is overdue — still a warn, so exit 0.
+	late := addTask(t, "promised yesterday", "--lane", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
 	out, code = run(t, "lint")
-	if code == 0 {
-		t.Fatalf("lint with an overdue task should be non-zero:\n%s", out)
+	if code != 0 {
+		t.Fatalf("lint with an overdue task should stay exit 0 (warn only), got %d:\n%s", code, out)
 	}
 	if !strings.Contains(out, "due-overdue") || !strings.Contains(out, late) {
-		t.Errorf("lint should ERROR due-overdue on %s:\n%s", late, out)
+		t.Errorf("lint should warn due-overdue on %s:\n%s", late, out)
 	}
 }
 
@@ -133,7 +133,7 @@ func TestCLIDueDateOnlyIsEndOfDay(t *testing.T) {
 // changed list, or a headless caller reads a successful write as a no-op.
 func TestCLISetDueEnvelope(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "dated", "-s", "ready", "-r", "o/r")
+	id := addTask(t, "dated", "--lane", "ready", "-r", "o/r")
 
 	var env struct {
 		After   map[string]any `json:"after"`
@@ -149,7 +149,7 @@ func TestCLISetDueEnvelope(t *testing.T) {
 			After   map[string]any `json:"after"`
 			Changed []string       `json:"changed"`
 		}{}
-		if err := json.Unmarshal(showOne(t, out), &env); err != nil {
+		if err := json.Unmarshal(soleElement(t, out), &env); err != nil {
 			t.Fatalf("parse set --json: %v\n%s", err, out)
 		}
 	}
@@ -184,7 +184,7 @@ func TestCLISetDueEnvelope(t *testing.T) {
 // an unset variable has a bug, and --clear-due already spells the clear.
 func TestCLIDueRejectsBadSpellings(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "x", "-s", "ready", "-r", "o/r")
+	id := addTask(t, "x", "--lane", "ready", "-r", "o/r")
 
 	for _, args := range [][]string{
 		{"add", "bad date", "--due", "someday"},
@@ -224,10 +224,10 @@ func TestCLIBriefDueSection(t *testing.T) {
 		t.Errorf("brief JSON must never contain null:\n%s", out)
 	}
 
-	late := addTask(t, "promised yesterday", "-s", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
+	late := addTask(t, "promised yesterday", "--lane", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
 	// An icebox task is PARKED: [due].ignore_lanes silences it here exactly as it
 	// does in lint, which is why this one must not show up below.
-	addTask(t, "promised today", "-s", "icebox", "-r", "o/r", "--due", dayOffset(t, 0))
+	addTask(t, "promised today", "--lane", "icebox", "-r", "o/r", "--due", dayOffset(t, 0))
 
 	out, code = run(t, "--json", "brief")
 	if code != 0 {
@@ -241,7 +241,7 @@ func TestCLIBriefDueSection(t *testing.T) {
 			Today []struct {
 				ID string `json:"id"`
 			} `json:"today"`
-		} `json:"due"`
+		} `json:"due_now"`
 	}
 	if err := json.Unmarshal([]byte(out), &b); err != nil {
 		t.Fatalf("parse brief --json: %v\n%s", err, out)
@@ -278,12 +278,12 @@ func TestCLIBriefDueIgnoresTheBoardRepoScope(t *testing.T) {
 	checkout, _ := localBoardLayout(t, "default_repo = \"me/demo\"\n")
 	t.Chdir(checkout)
 
-	mine := addTask(t, "promised here", "-s", "waiting", "-r", "me/demo", "--due", dayOffset(t, -1))
-	theirs := addTask(t, "promised elsewhere", "-s", "waiting", "-r", "me/other", "--due", dayOffset(t, -2))
-	// `add` unions the board scope into repos, so strip it: this task must
-	// belong to me/other ALONE, which is the case under test.
-	if out, code := run(t, "repo", theirs, "--rm", "me/demo"); code != 0 {
-		t.Fatalf("repo --rm exit %d:\n%s", code, out)
+	mine := addTask(t, "promised here", "--lane", "waiting", "-r", "me/demo", "--due", dayOffset(t, -1))
+	theirs := addTask(t, "promised elsewhere", "--lane", "waiting", "-r", "me/other", "--due", dayOffset(t, -2))
+	// `add -r` elsewhere makes this checkout the assignee repo, so clear it:
+	// this task must be me/other's ALONE, which is the case under test.
+	if out, code := run(t, "set", theirs, "--clear-assignee-repo"); code != 0 {
+		t.Fatalf("set --clear-assignee-repo exit %d:\n%s", code, out)
 	}
 
 	out, code := run(t, "--json", "brief")
@@ -295,7 +295,7 @@ func TestCLIBriefDueIgnoresTheBoardRepoScope(t *testing.T) {
 			Overdue []struct {
 				ID string `json:"id"`
 			} `json:"overdue"`
-		} `json:"due"`
+		} `json:"due_now"`
 	}
 	if err := json.Unmarshal([]byte(out), &b); err != nil {
 		t.Fatalf("parse brief --json: %v\n%s", err, out)
@@ -341,8 +341,8 @@ func TestCLIBriefDueIgnoresTheBoardRepoScope(t *testing.T) {
 func TestCLINextDueHintIsStderrOnly(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
-	addTask(t, "actionable", "-s", "ready", "-r", "o/r")
-	late := addTask(t, "promised yesterday", "-s", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
+	addTask(t, "actionable", "--lane", "ready", "-r", "o/r")
+	late := addTask(t, "promised yesterday", "--lane", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
 
 	stdout, stderr, code := runSplit(t, "--json", "next")
 	if code != 0 {
@@ -367,9 +367,9 @@ func TestCLINextDueHintIsStderrOnly(t *testing.T) {
 func TestCLILsShowsDue(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
-	addTask(t, "promised yesterday", "-s", "ready", "-r", "o/r", "--due", dayOffset(t, -1))
-	addTask(t, "promised later", "-s", "ready", "-r", "o/r", "--due", dayOffset(t, 30))
-	addTask(t, "undated", "-s", "ready", "-r", "o/r")
+	addTask(t, "promised yesterday", "--lane", "ready", "-r", "o/r", "--due", dayOffset(t, -1))
+	addTask(t, "promised later", "--lane", "ready", "-r", "o/r", "--due", dayOffset(t, 30))
+	addTask(t, "undated", "--lane", "ready", "-r", "o/r")
 
 	out, code := run(t, "ls", "-r", "o/r")
 	if code != 0 {
@@ -398,8 +398,9 @@ func TestCLILsShowsDue(t *testing.T) {
 func TestCLILintDueCodeFiltering(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
-	addTask(t, "promised yesterday", "-s", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
+	addTask(t, "promised yesterday", "--lane", "waiting", "-r", "o/r", "--due", dayOffset(t, -1))
 
+	mustRun(t, "config", "set", "lint.severity.due-overdue", "error")
 	out, code := run(t, "lint", "--code", "due-overdue")
 	if code == 0 || !strings.Contains(out, "due-overdue") {
 		t.Errorf("lint --code due-overdue should report the finding (exit %d):\n%s", code, out)
@@ -432,14 +433,14 @@ func TestCLIAddRejectsEmptyDue(t *testing.T) {
 func TestCLIExemptLanesAreNeverRenderedOverdue(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
-	open := addTask(t, "still open", "-s", "ready", "-r", "o/r", "--due", dayOffset(t, -1))
-	parked := addTask(t, "parked", "-s", "icebox", "-r", "o/r", "--due", dayOffset(t, -1))
-	shipped := addTask(t, "shipped early", "-s", "ready", "-r", "o/r", "--due", dayOffset(t, -1))
+	open := addTask(t, "still open", "--lane", "ready", "-r", "o/r", "--due", dayOffset(t, -1))
+	parked := addTask(t, "parked", "--lane", "icebox", "-r", "o/r", "--due", dayOffset(t, -1))
+	shipped := addTask(t, "shipped early", "--lane", "ready", "-r", "o/r", "--due", dayOffset(t, -1))
 	if out, code := run(t, "done", shipped); code != 0 {
 		t.Fatalf("done exit = %d:\n%s", code, out)
 	}
 
-	out, code := run(t, "ls", "-r", "o/r", "-s", "ready,icebox,done")
+	out, code := run(t, "ls", "-r", "o/r", "--lane", "ready,icebox,done")
 	if code != 0 {
 		t.Fatalf("ls exit = %d:\n%s", code, out)
 	}
@@ -463,7 +464,7 @@ func TestCLIExemptLanesAreNeverRenderedOverdue(t *testing.T) {
 		t.Errorf("show marked a task finished before its date overdue:\n%s", detail)
 	}
 	// …and lint agrees, which is the point of routing both through one policy.
-	if lint, code := run(t, "lint"); code == 0 || !strings.Contains(lint, open) || strings.Contains(lint, parked) || strings.Contains(lint, shipped) {
+	if lint, code := run(t, "lint"); code != 0 || !strings.Contains(lint, open) || strings.Contains(lint, parked) || strings.Contains(lint, shipped) {
 		t.Errorf("lint should name only the open one (exit %d):\n%s", code, lint)
 	}
 }
@@ -483,7 +484,7 @@ func TestCLITreeShowsDue(t *testing.T) {
 	if err := json.Unmarshal([]byte(epic), &e); err != nil {
 		t.Fatalf("parse epic add: %v\n%s", err, epic)
 	}
-	id := addTask(t, "promised", "-s", "waiting", "-r", "o/r", "-e", e.ID, "--due", dayOffset(t, -1))
+	id := addTask(t, "promised", "--lane", "waiting", "-r", "o/r", "-e", e.ID, "--due", dayOffset(t, -1))
 
 	out, code := run(t, "ls", "-r", "o/r", "--tree")
 	if code != 0 {
@@ -501,7 +502,7 @@ func TestCLITreeShowsDue(t *testing.T) {
 // the offset — never an instant measured from now (that is --due's snooze).
 func TestCLISetDueShift(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "venue booking", "-s", "ready", "-r", "o/r", "--due", "2126-11-21T21:30")
+	id := addTask(t, "venue booking", "--lane", "ready", "-r", "o/r", "--due", "2126-11-21T21:30")
 
 	stdout := mustRun(t, "set", id, "--due-shift", "+7d")
 	want := time.Date(2126, 11, 28, 21, 30, 0, 0, time.Local)
@@ -518,7 +519,7 @@ func TestCLISetDueShift(t *testing.T) {
 		After   map[string]any `json:"after"`
 		Changed []string       `json:"changed"`
 	}
-	if err := json.Unmarshal(showOne(t, out), &env); err != nil {
+	if err := json.Unmarshal(soleElement(t, out), &env); err != nil {
 		t.Fatalf("parse set --json: %v\n%s", err, out)
 	}
 	if !slices.Contains(env.Changed, "due") {
@@ -545,15 +546,15 @@ func TestCLISetDueShift(t *testing.T) {
 // exit 2 with nothing written.
 func TestCLISetDueShiftRefusals(t *testing.T) {
 	initStore(t)
-	dated := addTask(t, "dated", "-s", "ready", "-r", "o/r", "--due", "2126-11-21")
-	undated := addTask(t, "undated", "-s", "ready", "-r", "o/r")
+	dated := addTask(t, "dated", "--lane", "ready", "-r", "o/r", "--due", "2126-11-21")
+	undated := addTask(t, "undated", "--lane", "ready", "-r", "o/r")
 	stamp := func(id string) string {
 		var task struct {
 			Updated string `json:"updated"`
 			Due     string `json:"due"`
 		}
 		out := mustRun(t, "--json", "show", id)
-		if err := json.Unmarshal(showOne(t, out), &task); err != nil {
+		if err := json.Unmarshal([]byte(out), &task); err != nil {
 			t.Fatalf("parse show: %v\n%s", err, out)
 		}
 		return task.Updated + " " + task.Due
@@ -612,9 +613,9 @@ func TestCLISetDueShiftRefusals(t *testing.T) {
 // preview. --yes over dated rows applies each from its own stamp.
 func TestCLISetDueShiftPreview(t *testing.T) {
 	initStore(t)
-	a := addTask(t, "venue booking", "-s", "ready", "-r", "o/r", "--due", "2126-11-21T21:30")
-	b := addTask(t, "menu tasting", "-s", "ready", "-r", "o/r", "--due", "2126-11-20")
-	c := addTask(t, "undated", "-s", "ready", "-r", "o/r")
+	a := addTask(t, "venue booking", "--lane", "ready", "-r", "o/r", "--due", "2126-11-21T21:30")
+	b := addTask(t, "menu tasting", "--lane", "ready", "-r", "o/r", "--due", "2126-11-20")
+	c := addTask(t, "undated", "--lane", "ready", "-r", "o/r")
 
 	// The dated rows alone: each row names where the shift lands it.
 	stdout, stderr := mustSplit(t, "set", "-q", "id:"+a+","+b, "--due-shift", "+7d")
@@ -651,7 +652,7 @@ func TestCLISetDueShiftPreview(t *testing.T) {
 	var shown struct {
 		Due string `json:"due"`
 	}
-	if err := json.Unmarshal(showOne(t, out), &shown); err != nil {
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
 		t.Fatalf("parse show --json: %v\n%s", err, out)
 	}
 	if got, _ := time.Parse(time.RFC3339, shown.Due); !got.Equal(time.Date(2126, 11, 21, 21, 30, 0, 0, time.Local)) {
@@ -676,7 +677,7 @@ func TestCLISetDueShiftPreview(t *testing.T) {
 	// too instead of drawing an arrow to a date no due can hold.
 	// A morning clock, so the stored UTC instant stays inside year 9999 in
 	// every machine zone the suite may run in; the shift still lands past it.
-	far := addTask(t, "far", "-s", "ready", "-r", "o/r", "--due", "9999-12-31T09:00")
+	far := addTask(t, "far", "--lane", "ready", "-r", "o/r", "--due", "9999-12-31T09:00")
 	stdout = mustRun(t, "set", "-q", "id:"+far, "--due-shift", "+1d")
 	if !strings.Contains(stdout, far+"  [ready] far  due 9999-12-31 09:00  refused") || !strings.Contains(stdout, "refused "+far+": --due-shift \"+1d\" lands in year 10000") || strings.Contains(stdout, "re-run with --yes") {
 		t.Errorf("an out-of-range landing should be marked refused:\n%s", stdout)

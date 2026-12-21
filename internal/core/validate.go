@@ -16,7 +16,7 @@ import (
 //
 // Code is a stable kebab-case classifier for machine triage — the id field is
 // contextual (a task id, an epic id, a shard filename stem, an asset name, an
-// owner/repo, or a literal like "config"/"global-config"/"alias"/"archive"/
+// owner/repo, or a literal like "config"/"global-config"/"archive"/
 // "meta"/"board"), so an agent branches on
 // Code, never regexes the message prose. The closed vocabulary is lintCodes in
 // lint_filter.go — read it with LintCodeList(). It is deliberately NOT
@@ -109,7 +109,7 @@ func SameTask(a, b *Task) bool {
 //
 // The epic-membership rules are NOT here: they need the epic set, which is a
 // second store read, so they live in EpicProblems (epic_lint.go) beside the rest
-// of the box vocabulary rather than being smuggled in through another parameter.
+// of the epic vocabulary rather than being smuggled in through another parameter.
 func Validate(idx *Index, laneOrder []string, idPattern *regexp.Regexp) []Problem {
 	var out []Problem
 	seen := map[string]int{}
@@ -131,12 +131,10 @@ func Validate(idx *Index, laneOrder []string, idPattern *regexp.Regexp) []Proble
 			out = append(out, Problem{SevError, "duplicate-id", t.ID, fmt.Sprintf("duplicate id: %s", t.ID)})
 		}
 
-		if Unlaned(t.Status, laneOrder) {
-			out = append(out, Problem{SevWarn, "unknown-lane", t.ID, fmt.Sprintf("status %q is not a configured lane", t.Status)})
-		}
-
-		if want := BodyPath(t.ID); t.Body != want {
-			out = append(out, Problem{SevError, "body-path", t.ID, fmt.Sprintf("body path %q should be %q", t.Body, want)})
+		if Unlaned(t.Lane, laneOrder) {
+			// The finding named no way out, unlike its neighbours (t-25cv): the
+			// lane left [lanes], or a hand-edit wrote one that was never there.
+			out = append(out, Problem{SevWarn, "unknown-lane", t.ID, fmt.Sprintf("lane %q is not a configured lane (%s) — `furrow move %s <lane>` puts the task in one, or add %q to [lanes] in config.toml", t.Lane, strings.Join(laneOrder, ", "), t.ID, t.Lane)})
 		}
 
 		for _, dep := range t.Deps {
@@ -153,6 +151,11 @@ func Validate(idx *Index, laneOrder []string, idPattern *regexp.Regexp) []Proble
 				out = append(out, Problem{SevWarn, "repo-shape", t.ID, fmt.Sprintf("repo %q is not owner/repo-shaped", r)})
 			}
 		}
+		// The assignee is one more owner/repo, held to the same shape for the
+		// same reason: a malformed one names no checkout.
+		if t.AssigneeRepo != "" && !repoShapeRe.MatchString(t.AssigneeRepo) {
+			out = append(out, Problem{SevWarn, "repo-shape", t.ID, fmt.Sprintf("assignee_repo %q is not owner/repo-shaped", t.AssigneeRepo)})
+		}
 	}
 
 	// Deterministic order: errors before warns, then by id, then by message —
@@ -161,12 +164,12 @@ func Validate(idx *Index, laneOrder []string, idPattern *regexp.Regexp) []Proble
 	return out
 }
 
-// Unlaned reports whether status names no lane in laneOrder — a shard left
+// Unlaned reports whether lane names no lane in laneOrder — a shard left
 // behind when [lanes] dropped or renamed its lane. It is lint's unknown-lane
 // test and `-q is:unlaned` calls it too, so the filter and the warning cannot
 // disagree.
-func Unlaned(status string, laneOrder []string) bool {
-	return !slices.Contains(laneOrder, status)
+func Unlaned(lane string, laneOrder []string) bool {
+	return !slices.Contains(laneOrder, lane)
 }
 
 // EstimateProblems warns about any value/effort outside the 1..5 scale. It is a

@@ -46,7 +46,11 @@ import (
 // rewritten board in the diff. If you are doing that because the shard's shape
 // changed, `core.SchemaVersion` must go up in the same change (see CLAUDE.md's
 // flag-day rule) — preserving a field an old binary does not know is not the same
-// as it HONOURING one.
+// as it HONOURING one. A change that CONVERTS a shard (a key renamed or dropped)
+// does not regenerate the board here: a Load → Save of the old bytes only parks
+// the retired key at the end of the shard. internal/app's
+// TestUpgradeTurnsTheV12BoardIntoTheFrozenBoard writes it instead, from the
+// upgrade of the previous layout's board — its doc comment has the recipe.
 var updateBoard = flag.Bool("update-board", false, "rewrite testdata/frozen-board from this binary's output (only alongside a deliberate schema bump)")
 
 const frozenBoardDir = "testdata/frozen-board"
@@ -70,15 +74,6 @@ func TestFrozenBoardRoundTripsByteIdentical(t *testing.T) {
 	}
 	if err := s.Save(idx); err != nil {
 		t.Fatalf("Save the frozen board: %v (a board at the binary's own layout must be writable)", err)
-	}
-	repos, err := s.ListRepos()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range repos {
-		if err := s.SaveRepo(&repos[i]); err != nil {
-			t.Fatal(err)
-		}
 	}
 	// The epic shard's own writer. Without this pass an epic shard's bytes
 	// would be frozen only by the golden the code under test wrote itself, which is
@@ -211,8 +206,16 @@ func TestFrozenBoardParksUnknownKeys(t *testing.T) {
 	if frzn2.Anchor != "2026-08-10" || len(frzn2.ExtraKeys()) != 0 {
 		t.Errorf("e-frzn2's anchor must read as the field: anchor=%q extras=%v", frzn2.Anchor, frzn2.ExtraKeys())
 	}
-	if series, j := idx.Find("t-frzn4"); j < 0 || series.Repeat != "FREQ=WEEKLY;BYDAY=MO" || series.RepeatAnchor == nil || series.Anchor != "e-frzn2" || len(series.ExtraKeys()) != 0 {
+	if series, j := idx.Find("t-frzn4"); j < 0 || series.Repeat != "FREQ=WEEKLY;BYDAY=MO" || series.RepeatAnchor == nil || series.Follows != "e-frzn2" || len(series.ExtraKeys()) != 0 {
 		t.Errorf("t-frzn4's repeat, repeat_anchor and anchor must read as fields: %+v", series)
+	}
+	// The fields v13 adds, on the one shard no v12 board has a form of.
+	delegated, j := idx.Find("t-frzn5")
+	if j < 0 || delegated.AssigneeRepo != "akira-toriyama/furrow" || !delegated.Delegated() || len(delegated.ExtraKeys()) != 0 {
+		t.Fatalf("t-frzn5's assignee_repo must read as the field: %+v", delegated)
+	}
+	if c := delegated.Claim; c == nil || c.By != "thread-7" || !c.Until.Equal(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("t-frzn5's claim must read as the field: %+v", delegated.Claim)
 	}
 	meta, err := s.LoadMeta()
 	if err != nil {
@@ -221,12 +224,9 @@ func TestFrozenBoardParksUnknownKeys(t *testing.T) {
 	if got := meta.ExtraKeys(); !slices.Equal(got, []string{"written_by"}) {
 		t.Errorf("meta.json's unknown key must be parked too: got %v", got)
 	}
-	repos, err := s.ListRepos()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(repos) != 1 || !slices.Equal(repos[0].ExtraKeys(), []string{"last_bot_reviewed"}) {
-		t.Errorf("the repo review shard's unknown key must be parked: got %+v", repos)
+	// The layout has no repos/ shard, and a board at this layout holds none.
+	if retired, err := s.RetiredShards(); err != nil || len(retired) != 0 {
+		t.Errorf("the frozen board must hold no retired shard: %v, %v", retired, err)
 	}
 }
 

@@ -11,8 +11,8 @@ import (
 const rmLongTail = "It is NOT `archive`: archive RETIRES done work into .furrow/archive/ and is a\n" +
 	"round trip (`unarchive`); rm WITHDRAWS a record that should not have been\n" +
 	"filed — shard, body, and attached assets are deleted, and nothing brings them\n" +
-	"back but the board repo's git history. An asset another body still shows (a\n" +
-	"occurrence's, a box's) is KEPT, and the report says so — deleting it would\n" +
+	"back but the board repo's git history. An asset another body still shows (an\n" +
+	"occurrence's, an epic's) is KEPT, and the report says so — deleting it would\n" +
 	"blank that body's picture for good. Everyday parking is still the icebox\n" +
 	"lane; rm is the exception for a filing made before the decision was.\n\n" +
 	"Preview unless --yes (the destructive-op guard archive and tidy share). A\n" +
@@ -20,13 +20,12 @@ const rmLongTail = "It is NOT `archive`: archive RETIRES done work into .furrow/
 	"every reference in details.references — unless --force, which SEVERS them:\n" +
 	"a dep edge is dropped, a live [[id]] link is de-linked to the bare id (the\n" +
 	"prose keeps its words), a member is unfiled, an epic dep is dropped, a\n" +
-	"successor declaration naming the box is dropped, and a follower's anchor is\n" +
-	"dropped (its due stays the absolute instant it was).\n" +
+	"successor declaration naming the epic is dropped, and a follower's `follows`\n" +
+	"is dropped (its due stays the absolute instant it was).\n" +
 	"Severing never advances `updated` (bookkeeping, not progress). The id is\n" +
 	"never reused.\n" +
-	"Guarded like every write (the session write guard), on the targets and on\n" +
-	"every entity --force edits; the deletion is one furrow-owned change, so a plain\n" +
-	"`furrow sync` (or autocommit) publishes it."
+	"The deletion is one furrow-owned change, so a plain `furrow sync` (or\n" +
+	"autocommit) publishes it."
 
 func newRmCmd() *cobra.Command {
 	var force, yes bool
@@ -61,10 +60,9 @@ func newRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			extra := sessionGuardExtra(a)
+			printNotes(a)
 			if jsonMode() {
-				payload := map[string]any{"dry_run": rep.DryRun, "force": rep.Force, "tasks": rep.Tasks, "references": rep.References, "assets": rep.Assets}
-				emitObject(mergeExtra(payload, extra))
+				emitObject(map[string]any{"dry_run": rep.DryRun, "force": rep.Force, "tasks": rep.Tasks, "references": rep.References, "assets": rep.Assets})
 				return nil
 			}
 			fmt.Fprintf(out, "%s %d task(s)\n", rmVerb(rep.DryRun), len(rep.Tasks))
@@ -88,13 +86,15 @@ func newEpicRmCmd() *cobra.Command {
 	var force, yes bool
 	cmd := &cobra.Command{
 		Use:   "rm <epic>",
-		Short: "Delete an epic outright — withdraw a box, never close one (preview unless --yes)",
-		Long: "Delete a box — the record itself, not `epic done`. Its references are its\n" +
+		Short: "Delete an epic outright — withdraw an epic, never close one (preview unless --yes)",
+		Long: "Delete an epic — the record itself, not `epic done`. Its references are its\n" +
 			"members (each task's `epic` field), the followers of its day (each task's\n" +
-			"`anchor` field), the boxes whose deps name it, and the live [[e-…]] links in\n" +
+			"`follows` field), the epics whose deps name it, and the live [[e-…]] links in\n" +
 			"any body but its own.\n\n" + rmLongTail + "\n\n" +
-			"--json prints one report: {dry_run, force, epic, references, assets}. An unfiled\n" +
-			"member is what `lint`'s epic-required then names — refile it with `set -e`.",
+			"--json prints one report: {dry_run, force, epics, references, assets} —\n" +
+			"`epics` holds the one epic, as `rm` lists its `tasks`. On a\n" +
+			"board that sets [lint].epic_required, an unfiled member is what `lint`'s\n" +
+			"epic-required then names — refile it with `set -e`.",
 		Example: "  furrow epic rm e-k3m9p                 # preview (exit 2 while members or deps reference it)\n" +
 			"  furrow epic rm e-k3m9p --yes           # delete (refused while referenced)\n" +
 			"  furrow epic rm e-k3m9p --force --yes   # unfile the members, sever, delete",
@@ -108,10 +108,9 @@ func newEpicRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			extra := sessionGuardExtra(a)
+			printNotes(a)
 			if jsonMode() {
-				payload := map[string]any{"dry_run": rep.DryRun, "force": rep.Force, "epic": rep.Epic, "references": rep.References, "assets": rep.Assets}
-				emitObject(mergeExtra(payload, extra))
+				emitObject(map[string]any{"dry_run": rep.DryRun, "force": rep.Force, "epics": []*core.Epic{rep.Epic}, "references": rep.References, "assets": rep.Assets})
 				return nil
 			}
 			fmt.Fprintf(out, "%s epic\n  %s  %s\n", rmVerb(rep.DryRun), rep.Epic.ID, rep.Epic.Title)
@@ -128,7 +127,7 @@ func newEpicRmCmd() *cobra.Command {
 }
 
 func addRmFlags(cmd *cobra.Command, force, yes *bool) {
-	cmd.Flags().BoolVar(force, "force", false, "sever what still references the target (dep edges, [[links]], members, epic deps, anchors) instead of refusing")
+	cmd.Flags().BoolVar(force, "force", false, "sever what still references the target (dep edges, [[links]], members, epic deps, follows) instead of refusing")
 	addYesFlag(cmd, yes)
 }
 
@@ -150,7 +149,7 @@ func rmVerb(dry bool) string {
 // refusing is reserved for a target another entity still points at (`referenced`),
 // while the preview exists precisely to disclose what the deletion destroys.
 //
-// `epic rm` has no twin: a box holds no rule.
+// `epic rm` has no twin: an epic holds no rule.
 func printSeriesEnd(a *app.App, tasks []core.Task, dry bool) {
 	for i := range tasks {
 		t := &tasks[i]
@@ -193,12 +192,12 @@ func printReferences(r app.References, dry bool) {
 		fmt.Fprintf(out, "  epic dep %s -> %s\n", d.From, d.To)
 	}
 	for _, f := range r.Followers {
-		fmt.Fprintf(out, "  follower %s of %s (anchor dropped)\n", f.Task, f.Epic)
+		fmt.Fprintf(out, "  follower %s of %s (follows dropped)\n", f.Task, f.Epic)
 	}
 	for _, d := range r.Successors {
 		fmt.Fprintf(out, "  successor %s -> %s (declaration dropped)\n", d.From, d.To)
 	}
 	for _, l := range r.Links {
-		fmt.Fprintf(out, "  link     %s [[%s]]\n", core.BodyPath(l.Body), l.To)
+		fmt.Fprintf(out, "  link     %s [[%s]]\n", core.BodyPath(l.From), l.To)
 	}
 }

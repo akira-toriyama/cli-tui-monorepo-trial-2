@@ -33,6 +33,8 @@ type Store struct {
 	// refuse, when set, is what every mutating method returns instead of
 	// writing (RefuseWrites).
 	refuse error
+	// upgrading turns the older-board read refusal off (ForUpgrade).
+	upgrading bool
 }
 
 // compile-time proof fsstore satisfies the port.
@@ -51,10 +53,10 @@ func (s *Store) bodyPath(id string) string {
 	return filepath.Join(s.bodiesDir(), id+".md")
 }
 func (s *Store) assetsDir() string { return filepath.Join(s.bodiesDir(), "assets") }
-func (s *Store) reposDir() string  { return filepath.Join(s.root, "repos") }
-func (s *Store) repoPath(repo string) string {
-	return filepath.Join(s.reposDir(), core.RepoStem(repo)+".json")
-}
+
+// retiredReposDir is repos/, the per-repo review records' directory: a shard
+// kind v13 dropped. Only RetiredShards and RemoveRetiredShards name it.
+func (s *Store) retiredReposDir() string   { return filepath.Join(s.root, "repos") }
 func (s *Store) epicsDir() string          { return filepath.Join(s.root, "epics") }
 func (s *Store) epicPath(id string) string { return filepath.Join(s.epicsDir(), id+".json") }
 
@@ -74,14 +76,55 @@ func (s *Store) BodyFile(id string) string {
 // app canonicalizes into display order (lane->priority->id) afterward. The fold
 // keeps every shard as a separate array entry, so a duplicate id introduced by a
 // hand-edit surfaces to `furrow lint` rather than being silently merged.
+//
+// It refuses a board that does not declare this binary's layout
+// (core.CheckReadable): a newer one, and an older one too.
 func (s *Store) Load() (*core.Index, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
+	return s.load()
+}
+
+// ForUpgrade returns this store as `furrow upgrade` reads it: the same
+// directory with the older-board refusal off, so Load and the epic loads
+// answer on a board below this binary's layout (a newer one is still
+// refused). What they return is in the OLDER shape wherever that shape
+// differs — a key this layout no longer has is parked in the record's extras —
+// so nothing but the upgrade's conversion may read through it. Writes are
+// gated as ever.
+func (s *Store) ForUpgrade() core.Store {
+	c := *s
+	c.upgrading = true
+	return &c
+}
+
+// readable is the read gate, asked by every load of a shard (tasks, epics,
+// repos): nil for a board on this binary's layout and for a fresh store (no
+// declared version and no task shard — the store the first write stamps),
+// else core.CheckReadable's refusal. Bodies and assets are free text and are
+// not gated; no read reaches one without loading a shard first.
+func (s *Store) readable() error {
 	ver, err := s.BoardVersion()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := core.CheckSchemaVersion(ver); err != nil {
-		return nil, err
+	if s.upgrading {
+		return core.CheckSchemaVersion(ver)
 	}
+	if ver == 0 {
+		ids, err := s.ListTaskIDs()
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+	}
+	return core.CheckReadable(ver)
+}
+
+func (s *Store) load() (*core.Index, error) {
 	entries, err := os.ReadDir(s.tasksDir())
 	if os.IsNotExist(err) {
 		return &core.Index{Tasks: []core.Task{}}, nil
@@ -101,7 +144,7 @@ func (s *Store) Load() (*core.Index, error) {
 		}
 		t, err := core.UnmarshalTask(b)
 		if err != nil {
-			return nil, err
+			return nil, shardErr("tasks", e.Name(), err)
 		}
 		tasks = append(tasks, *t)
 		// Remember the shard as read, under its FILENAME: Save deletes and
@@ -149,7 +192,7 @@ func (s *Store) LoadMeta() (*core.Meta, error) {
 	}
 	m, err := core.UnmarshalMeta(b)
 	if err != nil {
-		return nil, core.Internalf("meta", "meta.json is unreadable: %v — restore it from git, or delete it and re-stamp with `furrow upgrade --yes`", err)
+		return nil, core.Internalf("meta", "meta.json is unreadable: %v — restore it from git", err)
 	}
 	return m, nil
 }
@@ -191,11 +234,11 @@ func (s *Store) RefuseWrites(err error) { s.refuse = err }
 // half of Writable: refuse, or (on a genuinely fresh store) stamp meta.json so
 // the board declares the layout it is about to be written in.
 //
-// It guards the WHOLE store, not just the task shards, because "read-only board"
-// has to mean read-only. repos/<owner>__<repo>.json in particular exists only
-// from schema v4 (`furrow review`) — writing one onto a v3 board would plant a
-// field that board never promised, which is the very lie the shard gate exists to
-// prevent, just through a different door. And a body/asset write that succeeded
+// It guards the WHOLE store, not just the task shards, because a board this
+// binary may not write has to take no write at all. An epic shard written
+// onto a board that predates epics would plant a kind that board never
+// promised, which is the very lie the shard gate exists to prevent, just
+// through a different door. And a body/asset write that succeeded
 // while its shard write was refused would leave an orphan behind, so a refusal
 // would not be total.
 //
@@ -413,77 +456,12 @@ func (s *Store) writeIfChanged(path string, data []byte) error {
 	return s.atomicWrite(path, data)
 }
 
-// LoadRepo returns the review record for owner/repo, or ok=false when no shard
-// exists yet (the repo has never been reviewed). The per-repo twin of loading a
-// task shard.
-func (s *Store) LoadRepo(repo string) (*core.RepoRecord, bool, error) {
-	// #nosec G304 -- repoPath is a furrow-internal store path (repos/ joined
-	// with an owner/repo-derived stem), not attacker-supplied.
-	b, err := os.ReadFile(s.repoPath(repo))
-	if os.IsNotExist(err) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, core.Internalf(repo, "read repo shard: %v", err)
-	}
-	rec, err := core.UnmarshalRepo(b)
-	if err != nil {
-		return nil, false, err
-	}
-	return rec, true, nil
-}
-
-// SaveRepo writes one repo review shard via the single core.MarshalRepo path,
-// atomically and only when its bytes changed (zero git churn on a no-op), the
-// repos/ twin of a task Save.
-func (s *Store) SaveRepo(rec *core.RepoRecord) error {
-	if err := s.gateWrite(); err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(s.reposDir(), 0o755); err != nil {
-		return core.Internalf(rec.Repo, "create repos/: %v", err)
-	}
-	data, err := core.MarshalRepo(rec)
-	if err != nil {
-		return err
-	}
-	return s.writeIfChanged(s.repoPath(rec.Repo), data)
-}
-
-// ListRepos returns every repo review record, sorted by Repo. A missing repos/
-// dir yields nil (a board that never reviewed), not an error.
-func (s *Store) ListRepos() ([]core.RepoRecord, error) {
-	entries, err := os.ReadDir(s.reposDir())
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, core.Internalf("repos", "read repos/: %v", err)
-	}
-	var recs []core.RepoRecord
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		// #nosec G304 -- repos/ entry path is store-internal, not attacker-supplied.
-		b, err := os.ReadFile(filepath.Join(s.reposDir(), e.Name()))
-		if err != nil {
-			return nil, core.Internalf("repos", "read repo shard %s: %v", e.Name(), err)
-		}
-		rec, err := core.UnmarshalRepo(b)
-		if err != nil {
-			return nil, err
-		}
-		recs = append(recs, *rec)
-	}
-	sort.Slice(recs, func(i, j int) bool { return recs[i].Repo < recs[j].Repo })
-	return recs, nil
-}
-
 // LoadEpic returns the epic with this id, or ok=false when no shard exists. The
 // per-epic twin of loading a task shard.
 func (s *Store) LoadEpic(id string) (*core.Epic, bool, error) {
+	if err := s.readable(); err != nil {
+		return nil, false, err
+	}
 	// #nosec G304 -- epicPath is a furrow-internal store path (epics/ joined with
 	// an id), not attacker-supplied.
 	b, err := os.ReadFile(s.epicPath(id))
@@ -495,14 +473,17 @@ func (s *Store) LoadEpic(id string) (*core.Epic, bool, error) {
 	}
 	e, err := core.UnmarshalEpic(b)
 	if err != nil {
-		return nil, false, err
+		return nil, false, shardErr("epics", id+".json", err)
 	}
 	return e, true, nil
 }
 
 // LoadEpics returns every epic, sorted by ID. A missing epics/ dir yields nil (a
-// board that has never declared a box), not an error.
+// board that has never declared an epic), not an error.
 func (s *Store) LoadEpics() ([]core.Epic, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(s.epicsDir())
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -522,7 +503,7 @@ func (s *Store) LoadEpics() ([]core.Epic, error) {
 		}
 		ep, err := core.UnmarshalEpic(b)
 		if err != nil {
-			return nil, err
+			return nil, shardErr("epics", e.Name(), err)
 		}
 		epics = append(epics, *ep)
 	}
@@ -533,8 +514,8 @@ func (s *Store) LoadEpics() ([]core.Epic, error) {
 // SaveEpic writes one epic shard via the single core.MarshalEpic path,
 // atomically and only when its bytes changed (zero git churn on a no-op).
 //
-// It is gated on the board's layout version for the same reason SaveRepo is:
-// read-only has to mean read-only for EVERY shard kind. A gate that covered
+// It is gated on the board's layout version for the same reason Save is: an
+// outdated board takes no write of ANY shard kind. A gate that covered
 // tasks but not epics would let a stale board be mutated through its newest
 // entity — the exact shape of the 2026-07-13 outage, one door further along.
 func (s *Store) SaveEpic(e *core.Epic) error {
@@ -584,17 +565,55 @@ func (s *Store) StaleEpicShards() ([]string, error) {
 	})
 }
 
-// StaleRepoShards is StaleEpicShards for repos/, naming each record by its
-// owner/repo.
-func (s *Store) StaleRepoShards() ([]string, error) {
-	return staleShards(s.reposDir(), "repos", func(stem string, b []byte) (string, []byte, error) {
-		rec, err := core.UnmarshalRepo(b)
-		if err != nil || core.RepoStem(rec.Repo) != stem {
-			return "", nil, err
+// RetiredShards names the repos/*.json files (core.Store has the contract),
+// store-relative and sorted. A missing repos/ has none.
+func (s *Store) RetiredShards() ([]string, error) {
+	entries, err := os.ReadDir(s.retiredReposDir())
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, core.Internalf("repos", "read repos/: %v", err)
+	}
+	var paths []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
 		}
-		data, err := core.MarshalRepo(rec)
-		return rec.Repo, data, err
-	})
+		paths = append(paths, "repos/"+e.Name())
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+// RemoveRetiredShards deletes what RetiredShards names, then repos/ itself
+// when that leaves it empty (a file furrow did not write keeps the directory
+// and stays where it is). A file already gone is not an error, so a re-run
+// after a failed upgrade finishes the removal.
+func (s *Store) RemoveRetiredShards() (int, error) {
+	if err := s.gateWrite(); err != nil {
+		return 0, err
+	}
+	paths, err := s.RetiredShards()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range paths {
+		err := os.Remove(filepath.Join(s.root, filepath.FromSlash(p)))
+		if err != nil && !os.IsNotExist(err) {
+			return n, core.Internalf("repos", "remove %s: %v", p, err)
+		}
+		if err == nil {
+			n++
+		}
+	}
+	if len(paths) > 0 {
+		// Fails on a directory that still holds something, which is the
+		// case it must leave alone.
+		_ = os.Remove(s.retiredReposDir())
+	}
+	return n, nil
 }
 
 // staleShards walks dir's *.json shards and returns the name of each whose
@@ -622,14 +641,8 @@ func staleShards(dir, kind string, canon func(stem string, b []byte) (name strin
 		}
 		name, data, err := canon(strings.TrimSuffix(e.Name(), ".json"), b)
 		if err != nil {
-			// Name the file, store-relative as lint does (core.EpicPath): the
-			// caller refuses a flag day on this, and which store it is only
-			// the caller knows.
-			where := kind + "/" + e.Name()
-			if ce := core.AsError(err); ce != nil {
-				return nil, ce.WithPrefixf("%s: ", where)
-			}
-			return nil, core.Internalf(kind, "%s: %v", where, err)
+			// The caller refuses a flag day on this.
+			return nil, shardErr(kind, e.Name(), err)
 		}
 		if name != "" && !bytes.Equal(b, data) {
 			stale = append(stale, name)
@@ -637,6 +650,25 @@ func staleShards(dir, kind string, canon func(stem string, b []byte) (name strin
 	}
 	sort.Strings(stale)
 	return stale, nil
+}
+
+// shardErr says WHICH shard a failure is about: core's decoders see bytes, not
+// files, and their error alone names none — on a board of hundreds, a shard
+// git left conflict markers in could only be found by bisecting. The message
+// leads with the file, store-relative as lint spells it (core.TaskPath,
+// core.EpicPath); which store that is only the caller knows, so the archive's
+// reader completes it. The subject is the file's stem, the id the shard is
+// filed under.
+func shardErr(dir, file string, err error) error {
+	where := dir + "/" + file
+	ce := core.AsError(err)
+	if ce == nil {
+		return core.Internalf(strings.TrimSuffix(file, ".json"), "%s: %v", where, err)
+	}
+	ce = ce.WithPrefixf("%s: ", where)
+	ce.Subject = strings.TrimSuffix(file, ".json")
+	ce.Msg += " — repair that file, or restore it from git"
+	return ce
 }
 
 // NextEpicID returns a fresh random epic id: the configured epic prefix plus a

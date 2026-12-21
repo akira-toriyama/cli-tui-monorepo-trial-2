@@ -22,9 +22,8 @@ import (
 type Store struct {
 	tasks      map[string]core.Task // id -> task, one entry per shard
 	bodies     map[string]string
-	assets     map[string][]byte          // basename -> bytes, the in-memory twin of bodies/assets/<name>
-	repos      map[string]core.RepoRecord // owner/repo -> review record, one entry per repos/ shard
-	epics      map[string]core.Epic       // id -> epic, one entry per epics/ shard
+	assets     map[string][]byte    // basename -> bytes, the in-memory twin of bodies/assets/<name>
+	epics      map[string]core.Epic // id -> epic, one entry per epics/ shard
 	idPrefix   string
 	epicPrefix string
 	idLen      int
@@ -33,6 +32,8 @@ type Store struct {
 	// version gate (Load/Save refuse a board newer than the binary). Defaults
 	// to the current core.SchemaVersion via New.
 	schemaVersion int
+	// upgrading turns the older-board read refusal off (ForUpgrade).
+	upgrading bool
 }
 
 // compile-time proof memstore satisfies the port.
@@ -44,7 +45,6 @@ func New(idPrefix, epicPrefix string, idLen int) *Store {
 		tasks:         map[string]core.Task{},
 		bodies:        map[string]string{},
 		assets:        map[string][]byte{},
-		repos:         map[string]core.RepoRecord{},
 		epics:         map[string]core.Epic{},
 		idPrefix:      idPrefix,
 		epicPrefix:    epicPrefix,
@@ -97,10 +97,34 @@ func (s *Store) gateWrite() error { return s.Writable() }
 // the store, so the routine Load -> Canonicalize (whose sortDedup sorts labels
 // IN PLACE) rewrote the store without any Save: the test double was making a
 // weaker isolation promise than fsstore, whose Load parses fresh bytes.
+//
+// It refuses what fsstore.Load refuses (core.CheckReadable): a board newer
+// than this binary, and one older.
 func (s *Store) Load() (*core.Index, error) {
-	if err := core.CheckSchemaVersion(s.schemaVersion); err != nil {
+	if err := s.readable(); err != nil {
 		return nil, err
 	}
+	return s.load()
+}
+
+// ForUpgrade mirrors fsstore's: the same store (the maps are shared) with the
+// older-board read refusal off, for `furrow upgrade` alone.
+func (s *Store) ForUpgrade() core.Store {
+	c := *s
+	c.upgrading = true
+	return &c
+}
+
+// readable mirrors fsstore's read gate. New always seeds a version, so there
+// is no fresh-store case.
+func (s *Store) readable() error {
+	if s.upgrading {
+		return core.CheckSchemaVersion(s.schemaVersion)
+	}
+	return core.CheckReadable(s.schemaVersion)
+}
+
+func (s *Store) load() (*core.Index, error) {
 	ids := make([]string, 0, len(s.tasks))
 	for id := range s.tasks {
 		ids = append(ids, id)
@@ -124,7 +148,7 @@ func (s *Store) Load() (*core.Index, error) {
 	return idx, nil
 }
 
-// cloneEpic is core.CloneTask's box twin (slices + the Meta map).
+// cloneEpic is core.CloneTask's epic twin (slices + the Meta map).
 func cloneEpic(e core.Epic) core.Epic {
 	e.Labels = cloneStrings(e.Labels)
 	e.Repos = cloneStrings(e.Repos)
@@ -137,7 +161,7 @@ func cloneEpic(e core.Epic) core.Epic {
 		e.Meta = m
 	}
 	e.Closed = cloneTime(e.Closed)
-	e.Reviewed = cloneTime(e.Reviewed)
+	e.Activated = cloneTime(e.Activated)
 	return e
 }
 
@@ -161,7 +185,7 @@ func cloneTime(p *time.Time) *time.Time {
 // task and deleting the shards of removed ids.
 //
 // Each task round-trips through the single core.MarshalTask/UnmarshalTask path
-// (as SaveRepo and SaveEpic do), which buys the two things a struct copy did
+// (as SaveEpic does), which buys the two things a struct copy did
 // not:
 //
 //   - the STORED task is canonicalized (labels/repos/deps sorted+deduped,
@@ -218,67 +242,12 @@ func (s *Store) Save(idx *core.Index) error {
 	return nil
 }
 
-// LoadRepo returns a copy of the repo review record, or ok=false when absent —
-// the in-memory twin of reading repos/<owner>__<repo>.json.
-func (s *Store) LoadRepo(repo string) (*core.RepoRecord, bool, error) {
-	rec, ok := s.repos[repo]
-	if !ok {
-		return nil, false, nil
-	}
-	rec = cloneRepo(rec)
-	return &rec, true, nil
-}
-
-// cloneRepo is core.CloneTask's review-record twin: the struct copy covers Repo, so
-// only the two clocks need deep-copying. Every read path returns one — a caller
-// that advances a returned *time.Time must not reach the stored record, which is
-// exactly what fsstore's parse-fresh-bytes read gives for free.
-func cloneRepo(rec core.RepoRecord) core.RepoRecord {
-	rec.LastReviewed = cloneTime(rec.LastReviewed)
-	rec.LastAgentReviewed = cloneTime(rec.LastAgentReviewed)
-	return rec
-}
-
-// SaveRepo stores one repo review record — the in-memory twin of writing a
-// repos/ shard. The record is canonicalized through the single MarshalRepo path
-// (then re-parsed) so the in-memory copy matches what fsstore would persist.
-func (s *Store) SaveRepo(rec *core.RepoRecord) error {
-	if err := s.gateWrite(); err != nil {
-		return err
-	}
-
-	data, err := core.MarshalRepo(rec)
-	if err != nil {
-		return err
-	}
-	norm, err := core.UnmarshalRepo(data)
-	if err != nil {
-		return err
-	}
-	s.repos[norm.Repo] = *norm
-	return nil
-}
-
-// ListRepos returns every repo review record, sorted by Repo — the in-memory
-// twin of listing repos/. An empty store yields nil (never reviewed). Each
-// record is DEEP-copied out (cloneRepo), like LoadRepo's: a plain struct copy
-// carries the two *time.Time fields, so a caller advancing a returned clock
-// rewrote the store with no SaveRepo.
-func (s *Store) ListRepos() ([]core.RepoRecord, error) {
-	if len(s.repos) == 0 {
-		return nil, nil
-	}
-	recs := make([]core.RepoRecord, 0, len(s.repos))
-	for _, rec := range s.repos {
-		recs = append(recs, cloneRepo(rec))
-	}
-	sort.Slice(recs, func(i, j int) bool { return recs[i].Repo < recs[j].Repo })
-	return recs, nil
-}
-
 // LoadEpic returns a copy of the epic, or ok=false when absent — the in-memory
 // twin of reading epics/<id>.json.
 func (s *Store) LoadEpic(id string) (*core.Epic, bool, error) {
+	if err := s.readable(); err != nil {
+		return nil, false, err
+	}
 	e, ok := s.epics[id]
 	if !ok {
 		return nil, false, nil
@@ -288,8 +257,11 @@ func (s *Store) LoadEpic(id string) (*core.Epic, bool, error) {
 }
 
 // LoadEpics returns every epic, sorted by ID — the in-memory twin of listing
-// epics/. An empty store yields nil (a board with no boxes declared).
+// epics/. An empty store yields nil (a board with no epics declared).
 func (s *Store) LoadEpics() ([]core.Epic, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	if len(s.epics) == 0 {
 		return nil, nil
 	}
@@ -347,11 +319,16 @@ func (s *Store) ListEpicIDs() ([]string, error) {
 	return ids, nil
 }
 
-// StaleEpicShards and StaleRepoShards are always empty here: SaveEpic and
-// SaveRepo keep the record the marshaller round-trips to, so there are no
-// stored bytes that could differ from it.
+// StaleEpicShards is always empty here: SaveEpic keeps the record the
+// marshaller round-trips to, so there are no stored bytes that could differ
+// from it.
 func (s *Store) StaleEpicShards() ([]string, error) { return nil, nil }
-func (s *Store) StaleRepoShards() ([]string, error) { return nil, nil }
+
+// RetiredShards is always empty here, and RemoveRetiredShards removes
+// nothing: this store holds records, and has no record of a kind the layout
+// dropped. The removal still answers the write gate, as fsstore's does.
+func (s *Store) RetiredShards() ([]string, error)  { return nil, nil }
+func (s *Store) RemoveRetiredShards() (int, error) { return 0, s.gateWrite() }
 
 // NextEpicID returns a fresh random epic id — the epic prefix plus the same
 // random suffix NextID uses.

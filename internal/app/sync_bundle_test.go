@@ -70,6 +70,134 @@ func TestSyncRefusesABranchWithoutUpstreamBeforeCommitting(t *testing.T) {
 	if !strings.Contains(fe.Msg, "push -u") {
 		t.Errorf("the message must name the remedy: %s", fe.Msg)
 	}
+	// This repository has no remote, so the push alone is not the remedy.
+	top := strings.TrimSpace(gittest.RunGit(t, git, dir, "rev-parse", "--show-toplevel"))
+	if want := "give this repository a remote, which it does not have (`git -C " + top + " remote add origin <url>`), then track a remote branch (`git -C " + top + " push -u origin main`)"; !strings.Contains(fe.Msg, want) {
+		t.Errorf("message lacks %q:\n%s", want, fe.Msg)
+	}
+
+	// With a remote under another name the push names that one: `origin`
+	// would be git's "does not appear to be a git repository".
+	gittest.RunGit(t, git, dir, "remote", "add", "hub", t.TempDir())
+	_, err = a.Sync(context.Background(), SyncOpts{})
+	fe = core.AsError(err)
+	if want := "To share this board, track a remote branch (`git -C " + top + " push -u hub main`)"; fe == nil || !strings.Contains(fe.Msg, want) {
+		t.Errorf("message lacks %q:\n%v", want, err)
+	}
+}
+
+// The README's first minute — `git init`, `furrow init`, `furrow add`, `furrow
+// sync` — ends on a branch with no commits. git answers "no such branch"
+// there, which sync relayed as git-failed exit 3: git's own line, and no next
+// step. It is a branch with no upstream like any other, with one more step
+// before `git push -u`, since git will not push a branch that has no commit
+// (t-g0s9).
+func TestSyncOnARepoWithNoCommitsNamesTheFirstCommit(t *testing.T) {
+	t.Parallel()
+	git := gittest.GitOrSkip(t)
+	origin := t.TempDir()
+	gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
+
+	for _, c := range []struct {
+		name     string
+		noRemote bool
+		setup    func(dir string)
+	}{
+		{"git init, no remote", true, func(dir string) {
+			gittest.RunGit(t, git, dir, "init", "-q", "-b", "main")
+		}},
+		{"a clone of an empty remote", false, func(dir string) {
+			gittest.RunGit(t, git, filepath.Dir(dir), "clone", "-q", origin, dir)
+		}},
+	} {
+		dir := filepath.Join(t.TempDir(), "board")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.setup(dir)
+		for _, kv := range [][2]string{{"user.name", "t"}, {"user.email", "t@e"}} {
+			gittest.RunGit(t, git, dir, "config", kv[0], kv[1])
+		}
+		if _, err := Init(dir); err != nil {
+			t.Fatal(err)
+		}
+		a := openBoard(t, dir)
+		if _, err := a.Add("x", AddOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := a.Sync(context.Background(), SyncOpts{})
+		fe := core.AsError(err)
+		if fe == nil || fe.Kind != core.KindSyncNoUpstream || fe.Code != core.CodeValidation || fe.Retryable {
+			t.Errorf("%s: want sync-no-upstream exit 2, got %+v (progress %+v)", c.name, err, p)
+			continue
+		}
+		if p.Committed || p.Pulled || p.Pushed || p.Complete {
+			t.Errorf("%s: progress = %+v; want nothing committed", c.name, p)
+		}
+		top := strings.TrimSpace(gittest.RunGit(t, git, dir, "rev-parse", "--show-toplevel"))
+		// `push -u origin` fails on a repository with no remote: the advice
+		// starts with the command that adds one.
+		addRemote := ""
+		if c.noRemote {
+			addRemote = "give this repository a remote, which it does not have (`git -C " + top + " remote add origin <url>`), then "
+		}
+		want := "branch main in " + top + " has no commits yet — nothing to pull from or push to, so nothing was committed. " +
+			"sync is the shared-board ritual; a standalone board is backed up by autocommit, not sync. To share this board, " +
+			addRemote + "make the first commit and track a remote branch (`git -C " + top + " commit --allow-empty -m 'first commit'`, then `git -C " + top + " push -u origin main`), " +
+			"then re-run furrow sync"
+		if fe.Msg != want {
+			t.Errorf("%s: message =\n%s\nwant\n%s", c.name, fe.Msg, want)
+		}
+		if g := a.Board().Git; g.State != GitNoUpstream {
+			t.Errorf("%s: board git state = %q, want %q", c.name, g.State, GitNoUpstream)
+		}
+	}
+}
+
+// The commands the message names are the way out: after them the same sync
+// commits the board and pushes it. And a branch that has a commit and has
+// never been pushed — the same clone one step later — gets the message a
+// branch with no upstream always got, word for word.
+func TestSyncAfterTheFirstCommitAndPushOfAnEmptyClone(t *testing.T) {
+	t.Parallel()
+	git := gittest.GitOrSkip(t)
+	origin := t.TempDir()
+	gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
+	dir := filepath.Join(t.TempDir(), "board")
+	gittest.RunGit(t, git, filepath.Dir(dir), "clone", "-q", origin, dir)
+	for _, kv := range [][2]string{{"user.name", "t"}, {"user.email", "t@e"}} {
+		gittest.RunGit(t, git, dir, "config", kv[0], kv[1])
+	}
+	if _, err := Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	a := openBoard(t, dir)
+	if _, err := a.Add("x", AddOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	top := strings.TrimSpace(gittest.RunGit(t, git, dir, "rev-parse", "--show-toplevel"))
+
+	gittest.RunGit(t, git, top, "commit", "-q", "--allow-empty", "-m", "first commit")
+	_, err := a.Sync(context.Background(), SyncOpts{})
+	fe := core.AsError(err)
+	want := "branch main in " + top + " tracks no upstream — nothing to pull from or push to, so nothing was committed. " +
+		"sync is the shared-board ritual; a standalone board is backed up by autocommit, not sync. To share this board, " +
+		"track a remote branch (`git -C " + top + " push -u origin main`), then re-run furrow sync"
+	if fe == nil || fe.Kind != core.KindSyncNoUpstream || fe.Msg != want {
+		t.Fatalf("a commit that was never pushed: want sync-no-upstream with\n%s\ngot %+v", want, err)
+	}
+	if g := a.Board().Git; g.State != GitNoUpstream || g.Commit == "" {
+		t.Errorf("board git = %+v, want %q with the commit", g, GitNoUpstream)
+	}
+
+	gittest.RunGit(t, git, top, "push", "-q", "-u", "origin", "main")
+	p, err := a.Sync(context.Background(), SyncOpts{})
+	if err != nil || !p.Committed || !p.Pushed || !p.Complete {
+		t.Fatalf("after the first commit and push the sync must commit and push the board: %v (progress %+v)", err, p)
+	}
+	if out := gittest.RunGit(t, git, origin, "ls-tree", "-r", "--name-only", "main"); !strings.Contains(out, DirName+"/tasks/") {
+		t.Errorf("the board did not reach the remote:\n%s", out)
+	}
 }
 
 // A store that IS the git toplevel — a board repo cloned as a repo's .furrow —
@@ -129,7 +257,7 @@ func TestPartitionSyncAndShardKindOfAcceptAToplevelStore(t *testing.T) {
 	}
 }
 
-// A -b id that names no task was silently ignored: the sync pushed, the body
+// A --include-body id that names no task was silently ignored: the sync pushed, the body
 // the operator meant stayed pending. It is refused before anything is
 // committed, naming the modified bodies as candidates.
 func TestSyncRefusesABodyIDThatNamesNoTask(t *testing.T) {
@@ -152,6 +280,9 @@ func TestSyncRefusesABodyIDThatNamesNoTask(t *testing.T) {
 	if fe == nil || fe.Code != core.CodeValidation || fe.Kind != core.KindValidation {
 		t.Fatalf("want a validation refusal, got %+v (progress %+v)", err, p)
 	}
+	if !strings.HasPrefix(fe.Msg, "--include-body names no task or epic") {
+		t.Errorf("the refusal must name the flag as it is spelled, got %q", fe.Msg)
+	}
 	if !slices.Equal(fe.Candidates, []string{x.ID}) || fe.Subject != "t-nope" {
 		t.Errorf("candidates = %v subject = %q; want the one pending body %s named for t-nope", fe.Candidates, fe.Subject, x.ID)
 	}
@@ -164,15 +295,15 @@ func TestSyncRefusesABodyIDThatNamesNoTask(t *testing.T) {
 }
 
 // An epic keeps its prose in bodies/ beside the tasks' and is hand-edited the
-// same way, so -b names it the same way: refusing its id left --all-bodies,
+// same way, so --include-body names it the same way: refusing its id left --all-bodies,
 // which sweeps a co-located operator's WIP, as the only way to publish it
-// (t-8k4t). The epic is closed, as the retired repo's box whose record first
+// (t-8k4t). The epic is closed, as the retired repo's epic whose record first
 // hit this was. The task body nobody named stays pending.
 func TestSyncBodyNamesAnEpic(t *testing.T) {
 	t.Parallel()
 	_, cloneA, cloneB := setupClones(t)
 	a := openBoard(t, cloneA)
-	e, err := a.EpicAdd("box", EpicAddOpts{})
+	e, err := a.EpicAdd("epic", EpicAddOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +326,7 @@ func TestSyncBodyNamesAnEpic(t *testing.T) {
 
 	p, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{Bodies: []string{e.ID}})
 	if err != nil {
-		t.Fatalf("-b %s = %v (progress %+v); want the epic body published", e.ID, err, p)
+		t.Fatalf("--include-body %s = %v (progress %+v); want the epic body published", e.ID, err, p)
 	}
 	if !slices.Equal(p.CommittedBodies, []string{e.ID}) || !slices.Equal(p.PendingBodies, []string{x.ID}) || !p.Pushed {
 		t.Errorf("progress = %+v; want %s committed and pushed, %s left pending", p, e.ID, x.ID)
@@ -211,7 +342,7 @@ func TestSyncBodyNamesAnEpic(t *testing.T) {
 // The guard takes a task or epic id exactly, whatever the state of its body
 // file, missing included. An id it accepts must not end the check before a
 // later typo, and a title, an id prefix or another case is refused:
-// partitionSync matches -b against bodies/<id>.md by name, so a resolved ref
+// partitionSync matches --include-body against bodies/<id>.md by name, so a resolved ref
 // would commit nothing and leave the meant body pending, the silent ignore the
 // guard exists to stop. A body no record owns is refused too, new or modified,
 // though a modified one is among the candidates: those are the modified
@@ -220,7 +351,7 @@ func TestSyncBodyRefusesAnIDThatNamesNoTaskOrEpic(t *testing.T) {
 	t.Parallel()
 	_, cloneA, _ := setupClones(t)
 	a := openBoard(t, cloneA)
-	e, err := a.EpicAdd("box", EpicAddOpts{})
+	e, err := a.EpicAdd("epic", EpicAddOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,12 +379,12 @@ func TestSyncBodyRefusesAnIDThatNamesNoTaskOrEpic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refused := []string{"box", e.ID[:len(e.ID)-1], strings.ToUpper(e.ID), y.ID[:len(y.ID)-1], strings.ToUpper(y.ID), "notes", "draft"}
+	refused := []string{"epic", e.ID[:len(e.ID)-1], strings.ToUpper(e.ID), y.ID[:len(y.ID)-1], strings.ToUpper(y.ID), "notes", "draft"}
 	ids := append([]string{y.ID, e.ID}, refused...)
 	p, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{Bodies: ids})
 	fe := core.AsError(err)
-	if fe == nil || fe.Kind != core.KindValidation || fe.Subject != "box" || !strings.Contains(fe.Msg, strings.Join(refused, ", ")+" — ") {
-		t.Fatalf("-b %v = %+v; want a validation refusal naming exactly %v", ids, err, refused)
+	if fe == nil || fe.Kind != core.KindValidation || fe.Subject != "epic" || !strings.Contains(fe.Msg, strings.Join(refused, ", ")+" — ") {
+		t.Fatalf("--include-body %v = %+v; want a validation refusal naming exactly %v", ids, err, refused)
 	}
 	if !slices.Equal(fe.Candidates, []string{"notes", x.ID}) {
 		t.Errorf("candidates = %v; want the modified bodies, notes and %s", fe.Candidates, x.ID)
@@ -273,7 +404,7 @@ func TestSyncBodyRetryAfterALostPushNamesTheSameBodies(t *testing.T) {
 	t.Parallel()
 	git, cloneA, _ := setupClones(t)
 	a := openBoard(t, cloneA)
-	e, err := a.EpicAdd("box", EpicAddOpts{})
+	e, err := a.EpicAdd("epic", EpicAddOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,13 +448,13 @@ func TestSyncBodyRetryAfterALostPushNamesTheSameBodies(t *testing.T) {
 }
 
 // A failed epic read is reported as itself. Swallowed, it turned a correct
-// epic id into the -b refusal ("names no task or epic"), with that same id
+// epic id into the --include-body refusal ("names no task or epic"), with that same id
 // among the candidates.
 func TestSyncBodyReportsAnUnreadableEpicShard(t *testing.T) {
 	t.Parallel()
 	_, cloneA, _ := setupClones(t)
 	a := openBoard(t, cloneA)
-	e, err := a.EpicAdd("box", EpicAddOpts{})
+	e, err := a.EpicAdd("epic", EpicAddOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,8 +473,8 @@ func TestSyncBodyReportsAnUnreadableEpicShard(t *testing.T) {
 	}
 
 	p, err := openBoard(t, cloneA).Sync(context.Background(), SyncOpts{Bodies: []string{e.ID}})
-	if fe := core.AsError(err); fe == nil || fe.Subject == e.ID || len(fe.Candidates) > 0 || strings.Contains(fe.Msg, "-b names") {
-		t.Fatalf("-b %s over an unreadable epic shard = %+v; want the read error", e.ID, err)
+	if fe := core.AsError(err); fe == nil || fe.Subject == e.ID || len(fe.Candidates) > 0 || strings.Contains(fe.Msg, "--include-body names") {
+		t.Fatalf("--include-body %s over an unreadable epic shard = %+v; want the read error", e.ID, err)
 	}
 	if p.Committed {
 		t.Errorf("progress = %+v; want nothing committed", p)
@@ -431,8 +562,8 @@ func TestRevisitSummaryOmitsEmptyLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "dep_done") || !strings.Contains(string(data), `"stale":["t-1"]`) {
-		t.Errorf("summary JSON = %s; want dep_done omitted and stale kept", data)
+	if strings.Contains(string(data), "dep-done") || !strings.Contains(string(data), `"stale":["t-1"]`) {
+		t.Errorf("summary JSON = %s; want dep-done omitted and stale kept", data)
 	}
 	if data, _ := json.Marshal(RevisitSummary{}); string(data) != "{}" {
 		t.Errorf("an empty summary = %s; want {}", data)
@@ -464,5 +595,27 @@ func TestSyncUnderAnotherReposHookEnvironmentPublishesTheBoard(t *testing.T) {
 	}
 	if _, _, err := openBoard(t, cloneB).Get(x.ID); err != nil {
 		t.Errorf("the write never reached the board's remote: %v", err)
+	}
+}
+
+// repos/*.json is a shard kind v13 does not have. `furrow upgrade` deletes the
+// files, and the sync that publishes the upgrade must carry that deletion —
+// but one that is added or edited is no file of furrow's: it is disclosed as
+// foreign, never swept into a commit.
+func TestPartitionSyncCommitsOnlyTheDeletionOfARetiredShard(t *testing.T) {
+	changes := []gitrepo.Change{
+		{Path: ".furrow/repos/o__gone.json", Deleted: true},
+		{Path: ".furrow/archive/repos/o__gone.json", Deleted: true},
+		{Path: ".furrow/repos/o__new.json", Untracked: true},
+		{Path: ".furrow/repos/o__edited.json"},
+		{Path: ".furrow/repos/NOTES.md", Deleted: true},
+		{Path: ".furrow/repos/sub/x.json", Deleted: true},
+	}
+	commit, _, _, foreign := partitionSync(".furrow", changes, SyncOpts{})
+	if got, want := strings.Join(commit, ","), ".furrow/repos/o__gone.json,.furrow/archive/repos/o__gone.json"; got != want {
+		t.Errorf("committed = %s; want %s", got, want)
+	}
+	if got, want := strings.Join(foreign, ","), ".furrow/repos/NOTES.md,.furrow/repos/o__edited.json,.furrow/repos/o__new.json,.furrow/repos/sub/x.json"; got != want {
+		t.Errorf("foreign = %s; want %s", got, want)
 	}
 }

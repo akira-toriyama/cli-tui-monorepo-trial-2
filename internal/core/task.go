@@ -12,6 +12,7 @@ package core
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -22,34 +23,79 @@ import (
 // point: a binary may only write a board that already declares this exact
 // version (CheckWritable), and nothing but `furrow upgrade` may raise a board.
 //
-// Bumping this const is therefore a FLAG DAY, not a code change: it makes every
-// board still on the old layout read-only, including for anyone running a pinned
-// release (the fleet's task-status CI). Order matters — release furrow, bump
+// Bumping this const is therefore a FLAG DAY, not a code change: this binary
+// then refuses every board still on the old layout until `furrow upgrade`
+// raises it, and a raised board refuses every older release in turn (the
+// fleet's pinned task-lane CI). Order matters — release furrow, bump
 // every caller's pin, THEN `furrow upgrade --yes` the board. Bump only on a
 // read-breaking layout change, and update docs/schema/ + goldens in the same
 // change. The history below is the only copy (the published meta schema's
 // description points here), so extend it on every bump.
-// v12 = the per-epic `successor` (omitempty): the box declared to open after
+// v13 = furrow v11's layout, the one bump of that major: every shard change
+// v11 makes joins this version, and each appends its own line here in the
+// change that makes it (what moved, and what a binary that merely PRESERVED
+// the old shape would get wrong). It is also the first layout `furrow upgrade`
+// does not reach from every older one — see UpgradeFloor.
+//   - a task's `status` is `lane` (the one word the CLI, the config and the
+//     docs already used). A binary that preserved `status` would read every
+//     task as laneless.
+//   - a task's `anchor` is `follows` (the epic whose day its due follows; an
+//     epic's `anchor`, the day itself, keeps its name, so the two keys no
+//     longer share one word for two things). A binary that preserved `anchor`
+//     on a task would move an epic's day and leave every follower's due behind.
+//   - an epic gains `activated` (omitempty): the instant it was last
+//     activated, which `epic done` / `epic deactivate` read to name the
+//     previous epic and `sync` reads to name a switch. It was a line in the
+//     epic's body, and `upgrade` carries the newest one into the field. A
+//     binary that preserved the key would go on reading bodies, and name as
+//     previous an epic other than the one this furrow names.
+//   - the review record is gone: a task's `reviewed`, an epic's `reviewed`
+//     and the repos/ shards (`last_reviewed`, `last_agent_reviewed`), with
+//     `furrow review`, `[review]`, revisit's epic_review_due and the
+//     `unreviewed` count that read them. `upgrade` drops the keys, removes
+//     repos/ and reports how many held a stamp. A binary that preserved the
+//     keys would go on writing `"reviewed": null` into every task shard and
+//     answering `-q reviewed:` from a clock nothing sets any more.
+//   - a shard's `body` is gone, from tasks and epics: it held the path
+//     bodies/<id>.md, which the id already decides, under the word every
+//     `--body` flag uses for the prose itself. `show`, `epic show` and `brief`
+//     now give the prose as `body` (it was `body_text`), and `upgrade` drops
+//     the key. A binary that preserved it would print a path where this one
+//     prints the prose.
+//   - a task gains `assignee_repo` (omitempty): the one repo that works it,
+//     apart from the `repos` it belongs to. `set --assignee-repo` writes it,
+//     and `-q assignee-repo:` / `has:assignee-repo` / `is:delegated` read it,
+//     as does the repo scope of `next`: a task with one is handed out in that
+//     repo's scope alone. A binary that preserved the key would refuse those
+//     three query words and hand the task out wherever it belongs, so a board
+//     could record who works a task and never be asked.
+//   - a task gains `claim` (omitempty): {by, until}, the writer working it
+//     and the instant that word runs out. `furrow claim` takes it and refuses
+//     a second holder, `furrow release` gives it up, and every other write to
+//     the task names the holder. A binary that preserved the key would let
+//     two sessions take one task and tell neither.
+//
+// v12 = the per-epic `successor` (omitempty): the epic declared to open after
 // this one closes. `epic done` proposes it in place of the computed previous,
 // lint's epic-successor-* rules read it, and `epic rm` counts it as a
-// reference — so a binary that merely PRESERVED it would close a box and
+// reference — so a binary that merely PRESERVED it would close an epic and
 // point the session back at the previous focus while the human's declared
 // plan rode along unread. A board that plans nothing keeps its exact pre-v12
 // bytes and no shard rewrites on upgrade.
 // v11 = the anchor pair: an epic's `anchor` (the calendar day its
-// followers' dues are derived from) and a task's `anchor` (the epic whose day
-// its due follows). `epic set --anchor` moves every follower's due by the day
-// delta and `-q anchor:` / `has:anchor` select on it, so a binary that merely
-// PRESERVED the pair would leave a moved date behind on every task it wrote —
-// and report the board clean. Both are omitempty, so a board that anchors
+// followers' dues are derived from) and a task's pointer at that epic (spelled
+// `anchor` until v13, `follows` since). `epic set --anchor` moves every
+// follower's due by the day delta and `-q follows:` / `has:follows` select on
+// it, so a binary that merely PRESERVED the pair would leave a moved date
+// behind on every task it wrote — and report the board clean. Both are omitempty, so a board that anchors
 // nothing keeps its exact pre-v11 bytes and no shard rewrites on upgrade.
 // v10 = the per-task `repeat` rule and its `repeat_anchor` (a close writes the
 // next occurrence). v9 = the per-epic `reviewed` timestamp (omitempty): `furrow review
-// <epic-ref>` stamps it and revisit's epic_review_due reads it — the STANDING
-// box's review cadence on the [review].stale_after_days clock. An older binary
+// <epic-ref>` stamps it and revisit's epic-review-due reads it — the STANDING
+// epic's review cadence on the [review].stale_after_days clock. An older binary
 // would PRESERVE the stamp but silently never nag, and a `furrow review` run
 // through it would stamp nothing — the review record a human believes they
-// wrote, lost — so the bump gates it. Being omitempty, an unreviewed box keeps
+// wrote, lost — so the bump gates it. Being omitempty, an unreviewed epic keeps
 // its exact pre-v9 bytes and no board rewrites on upgrade.
 // v8 = the per-task `due` stamp: the instant a task is promised for.
 // `lint` ERRORS on an overdue task and `brief` leads with the arrived ones, so a
@@ -57,16 +103,16 @@ import (
 // session past a missed date — the bump rule's central case. It is omitempty, so
 // a dateless task keeps its exact pre-v8 bytes and no board rewrites on upgrade.
 // v7 = epic-to-epic deps: the epic shard (epics/<id>.json) gains the
-// required `deps` set — the order boxes open in. The edge is informational
-// (activate warns, never refuses), but revisit's epic_dep_done and lint's
+// required `deps` set — the order epics open in. The edge is informational
+// (activate warns, never refuses), but revisit's epic-dep-done and lint's
 // epic-dep-* rules read it, so a binary that merely PRESERVED it would report a
 // clean board while silently ignoring the ordering it encodes — and, being a
 // non-omitempty set, every epic shard rewrites on its next save, which alone is
 // the flag-day case. v6 = the epic pivot: `parent` and `type` are REMOVED and the per-task
-// `epic` field added, alongside a new shard kind (epics/<id>.json). A box is now
+// `epic` field added, alongside a new shard kind (epics/<id>.json). An epic is now
 // an entity, not a task wearing a type. `next` scopes on `epic` and `lint`
 // errors on its absence, so a binary that merely PRESERVED the field would hand
-// out work from the wrong box while reporting a clean board — the bump rule's
+// out work from the wrong epic while reporting a clean board — the bump rule's
 // central case. v5 = added the per-task `type` field (the work-item type; empty
 // == the config default, normally "task"). `next` read it to skip containers
 // (epics), so an older binary that merely PRESERVED it would still hand you an
@@ -76,7 +122,21 @@ import (
 // write the loss back. v3 = shards whose tasks carry the required first-class
 // repos set (the repos pivot). v2 = per-task shards (tasks/<id>.json) +
 // meta.json (v1 was the monolithic index.json).
-const SchemaVersion = 12
+const SchemaVersion = 13
+
+// UpgradeFloor is the oldest layout `furrow upgrade` raises a board FROM, and
+// UpgradeFloorRelease the furrow major whose every release writes it. A hop's
+// conversion is code this binary carries only while a board can still be on
+// the far side of it: the v5 -> v6 one had no version condition, so it ran on
+// every later hop for six layouts, looking for `type` and `parent` keys. So the
+// major that bumps the layout also raises the floor to the layout the previous
+// major wrote, and drops every conversion below it. A board under the floor is
+// not lost: that previous major takes it to the floor, and this binary takes
+// it from there (CheckUpgradable).
+const (
+	UpgradeFloor        = 12
+	UpgradeFloorRelease = "v10"
+)
 
 // Index is the in-memory aggregate of every task: the store folds the per-task
 // shards (tasks/<id>.json) into one of these on Load, and splits it back into
@@ -119,16 +179,14 @@ type Meta struct {
 	extras extras
 }
 
-// CheckSchemaVersion is the READ half of the version gate: it rejects a board
-// whose meta.json declares a layout NEWER than this binary knows. It guards
-// against MISREADING such a board — a v3-only binary would happily load a v4
-// shard and then act as if `reviewed` did not exist. (It no longer guards against
+// CheckSchemaVersion is the NEWER-board half of the version gate: it rejects a
+// board whose meta.json declares a layout this binary does not know. It guards
+// against MISREADING such a board — a v9-only binary would happily load a v10
+// shard and then act as if `repeat` did not exist. (It no longer guards against
 // DESTROYING the fields it doesn't know: passthrough.go now preserves those. But
-// preserving is not understanding, which is exactly why this gate stays.) Both
-// stores call it on Load; the CLI surfaces it as exit 3 (internal —
-// the fix is updating the binary, not the input). An OLDER board loads fine:
-// forward-compat is the store's normal lenient read. Writing one is a different
-// question — see CheckWritable.
+// preserving is not understanding, which is exactly why this gate stays.) The
+// CLI surfaces it as exit 3 (internal — the fix is updating the binary, not
+// the input). An OLDER board is CheckReadable's and CheckWritable's question.
 func CheckSchemaVersion(v int) error {
 	if v > SchemaVersion {
 		return &Error{
@@ -145,12 +203,50 @@ func CheckSchemaVersion(v int) error {
 	return nil
 }
 
+// CheckReadable is the READ gate, and both stores call it on Load: a binary
+// reads ONLY a board that declares exactly its own layout. A newer board is
+// CheckSchemaVersion's refusal. An older one is refused too, since v13: this
+// binary carries no code that reads a layout it does not write (a v12 task
+// says `status`, and read here it would have no lane at all), so the answer
+// to an older board is the command that converts it, not a second reader of
+// its spelling. The refusal names that command — schema-upgrade-required for a
+// board `furrow upgrade` starts from, CheckUpgradable's schema-too-old for one
+// below the floor (v == 0 is shards with no declared version; a store with no
+// shards is fresh, and the store never asks here about it). `furrow upgrade`
+// itself reads through the store's ForUpgrade view, and `furrow board` and
+// `furrow doctor` report the state without loading.
+func CheckReadable(v int) error {
+	if err := CheckSchemaVersion(v); err != nil {
+		return err
+	}
+	if v >= SchemaVersion {
+		return nil
+	}
+	if err := CheckUpgradable(v); err != nil {
+		return err
+	}
+	return &Error{
+		Code: CodeValidation,
+		Kind: KindSchemaUpgradeRequired,
+		Msg: fmt.Sprintf("board is schema v%d but this furrow reads and writes only v%d — run `furrow upgrade`",
+			v, SchemaVersion),
+		Details: map[string]any{"board_schema": v, "binary_schema": SchemaVersion},
+	}
+}
+
+// Readable is CheckReadable for the layout THIS meta.json declares — for the
+// one caller holding a meta.json that is not the open store's: sync, which
+// reads the upstream's copy before it compares shards across the push.
+func (m *Meta) Readable() error { return CheckReadable(m.SchemaVersion) }
+
 // CheckWritable is the WRITE half of the gate, and the fix for the 2026-07-13
 // outage: a binary may write ONLY a board that already declares exactly its own
-// layout. Reading an older board is fine (lenient, above); silently REWRITING it
-// is not, because the shards would then carry fields the board never promised —
-// which is precisely how one routine `furrow sync` from a source build migrated
-// the shared tracker 3->4 and locked out every release the fleet's CI pinned.
+// layout. Silently REWRITING an older board is how one routine `furrow sync`
+// from a source build migrated the shared tracker 3->4 and locked out every
+// release the fleet's CI pinned: the shards then carried fields the board never
+// promised. A write loads first, so CheckReadable usually answers before this
+// does; this is the store's own answer for a write that does not (Save, a
+// record write, a move between the hot store and archive/).
 //
 // So: newer board -> schema-too-new (exit 3, "I am stale"); older board, or one
 // with shards but no meta at all (v == 0) -> schema-upgrade-required (exit 2,
@@ -178,9 +274,33 @@ func CheckWritable(v int) error {
 	return nil
 }
 
+// CheckUpgradable is `furrow upgrade`'s own gate, the third answer a board's
+// version can get: it is behind this binary AND below UpgradeFloor, so this
+// binary has no conversion for it. A kind of its own on purpose —
+// schema-upgrade-required's remedy is "run `furrow upgrade`", the very command
+// refusing here; this one's is an OLDER furrow, run first. v == 0 is a store
+// with shards whose meta.json is missing or declares no version (a store the
+// write gate would stamp itself never reaches this gate — see App.Upgrade).
+func CheckUpgradable(v int) error {
+	if v >= UpgradeFloor {
+		return nil
+	}
+	what := fmt.Sprintf("board is schema v%d", v)
+	if v == 0 {
+		what = "board has shards but declares no schema version (meta.json is missing or carries none)"
+	}
+	return &Error{
+		Code: CodeValidation,
+		Kind: KindSchemaTooOld,
+		Msg: fmt.Sprintf("%s; this furrow upgrades a board only from v%d — run `furrow upgrade --yes` with a furrow %s release first, then with this one",
+			what, UpgradeFloor, UpgradeFloorRelease),
+		Details: map[string]any{"board_schema": v, "binary_schema": SchemaVersion, "upgrade_floor": UpgradeFloor},
+	}
+}
+
 // Task is one tracked item. Metadata only: the long-form prose lives in
-// .furrow/bodies/<id>.md and is addressed by Body (a relative path, never the
-// content). This split is the whole point of the hybrid store.
+// .furrow/bodies/<id>.md — a path the id alone decides (BodyPath), so the
+// shard stores none. This split is the whole point of the hybrid store.
 //
 // Field order == JSON key order (see Index). `closed` is a pointer so it
 // serializes to null while a task is open.
@@ -189,7 +309,7 @@ func CheckWritable(v int) error {
 type Task struct {
 	ID       string `json:"id"`       // frozen, == bodies/<id>.md stem; never reused or renumbered
 	Title    string `json:"title"`    // one-line summary
-	Status   string `json:"status"`   // a lane value from config.toml [lanes].order
+	Lane     string `json:"lane"`     // a lane value from config.toml [lanes].order
 	Priority int    `json:"priority"` // sparse integer (10-step); reorder = edit this one field
 	// Value and Effort are an optional, coarse 1..5 estimate (importance and
 	// cost) an agent or human records at triage. Both are pointers so "unset"
@@ -210,15 +330,9 @@ type Task struct {
 	Created   time.Time       `json:"created"`
 	Updated   time.Time       `json:"updated"`
 	Closed    *time.Time      `json:"closed"` // nil (-> null) while open; stamped by the DONE lane alone (parked lanes are terminal and leave it nil)
-	// Reviewed is when a human last reviewed this task (a `furrow review <id>`
-	// stamp), tracked SEPARATELY from Updated: reviewing changes no content, so
-	// it must not bump `updated` and disturb staleness/`--sort updated`. A
-	// pointer so "never reviewed" serializes to explicit null, like Closed.
-	Reviewed *time.Time `json:"reviewed"`
-	Body     string     `json:"body"` // relative path, e.g. "bodies/t-0042.md"
 
-	// Epic is the box this task belongs to (an Epic id, e.g. "e-k3m9"), 0..1.
-	// Membership, not a relationship: a task is worked as part of ONE box, which
+	// Epic is the epic this task belongs to (an Epic id, e.g. "e-k3m9"), 0..1.
+	// Membership, not a relationship: a task is worked as part of ONE epic, which
 	// is why this is a single id and not a set like Repos — with several, "close
 	// this epic" stops having an answer, and `next`'s scoping loses its meaning.
 	//
@@ -226,11 +340,11 @@ type Task struct {
 	// by `add`: the write path must stay frictionless enough that a thought can be
 	// captured before it is filed, and hiding an unfiled task from `next` would
 	// only make it invisible instead of fixed. Terminal-lane tasks are exempt (a
-	// finished task predating the box it would have belonged to is not a defect).
+	// finished task predating the epic it would have belonged to is not a defect).
 	//
 	// `next` scopes on it, so by the bump rule this is a schema field, not a
 	// label: a binary that merely PRESERVED it would keep handing out work from
-	// the wrong box. It lives at the END of the struct per the shard-shape rule —
+	// the wrong epic. It lives at the END of the struct per the shard-shape rule —
 	// a mid-struct field churns key order against an old binary's extras re-emit
 	// (see the extras note below).
 	Epic string `json:"epic,omitempty"`
@@ -243,10 +357,10 @@ type Task struct {
 	// A date-only input is bound to the END of that day by the write path, so the
 	// day itself never starts out overdue.
 	//
-	// A pointer, and omitempty rather than the explicit null Closed/Reviewed write:
+	// A pointer, and omitempty rather than the explicit null Closed writes:
 	// a due date is the rare exception, so a dateless task's shard keeps its exact
 	// pre-v8 bytes and no board rewrites on upgrade. lint reads it board-wide
-	// (due-overdue is an ERROR) and brief leads with it, which is why v8 is a bump
+	// (due-overdue) and brief leads with it, which is why v8 is a bump
 	// and not a preserved-but-ignored field. It lives at the END of the struct per
 	// the shard-shape rule.
 	Due *time.Time `json:"due,omitempty"`
@@ -278,28 +392,56 @@ type Task struct {
 	// occurrence. With the anchor held apart, a snooze moves this occurrence only.
 	RepeatAnchor *time.Time `json:"repeat_anchor,omitempty"`
 
-	// Anchor is the epic whose anchor day this task's due FOLLOWS (schema v11):
+	// Follows is the epic whose anchor day this task's due FOLLOWS (schema v11):
 	// an epic id, or "" for a due that follows nothing — the default, and what
 	// every dated task on every board was before v11. It is the reschedule's
-	// one bit: when the box's day moves (`epic set --anchor`), every follower's
+	// one bit: when the epic's day moves (`epic set --anchor`), every follower's
 	// due moves by the same calendar-day delta and every other due stays where
 	// the other side, or the calendar, put it. The derivation itself (D-14) is
 	// NOT stored — Due stays the one absolute instant every reader already
 	// understands, and the offset is due − anchor whenever a renderer wants it —
-	// so an anchored task reads, sorts and lints exactly as a dated one does.
+	// so a follower reads, sorts and lints exactly as a dated one does.
 	//
 	// The marker sits on the MOVING side on purpose: a follower forgotten is a
 	// stale date that `due-overdue` names, where a "fixed" marker forgotten
 	// would be a deadline the other side never set, moved silently. Pointing at
-	// a box rather than being a bool is what lets one day serve several boxes
-	// (a venue box's event date, followed by the menu and prep boxes' tasks).
+	// an epic rather than being a bool is what lets one day serve several epics
+	// (a venue epic's event date, followed by the menu and prep epics' tasks).
 	//
 	// Write-path invariants (lint's anchor-* rules backstop a hand-edit): a
 	// follower carries a due (nothing else can move) and never a repeat rule (a
-	// series follows its own repeat_anchor), and the box it names has an anchor
+	// series follows its own repeat_anchor), and the epic it names has an anchor
 	// at the time the task is marked. It lives at the END of the struct per the
 	// shard-shape rule.
-	Anchor string `json:"anchor,omitempty"`
+	Follows string `json:"follows,omitempty"`
+
+	// AssigneeRepo is the repo that WORKS the task (schema v13): one owner/repo,
+	// or "" when none is named — the default. Repos says where the change
+	// lands; this says which checkout carries it out, and the two differ when
+	// one repo's session fixes something that belongs to another (the task is
+	// then DELEGATED, see Delegated). 0..1 on purpose: it names THE worker, and
+	// a set of them would hand one task to several checkouts at once. Naming
+	// one of Repos is legal — it narrows a task that belongs to several repos
+	// to the one that works it — and is not a delegation. What reads it: the
+	// query (`assignee-repo:`, `has:assignee-repo`, `is:delegated`), and the
+	// repo scope of `next` and of brief's next-shaped bands, which asks who
+	// works a task — one with an assignee repo is handed out in that repo's
+	// scope alone. Every other read's repo scope keeps asking Repos.
+	AssigneeRepo string `json:"assignee_repo,omitempty"`
+
+	// Claim is the claim that holds on the task (schema v13): who is working
+	// it and until when, or nil when nobody is — see Claim. Once the app has
+	// settled an index (SettleClaim) this is the claim in force NOW: one past
+	// its Until, or on a closed task, is set aside in lapsed and comes out of
+	// every read. `furrow claim` and `furrow release` are its only writers.
+	// It lives at the END of the struct per the shard-shape rule.
+	Claim *Claim `json:"claim,omitempty"`
+
+	// lapsed is the stored claim while it does not hold (SettleClaim). It is
+	// unexported so no JSON view can show it, and MarshalTask writes it back
+	// under `claim` when Claim is nil: a claim that ran out stays in the shard
+	// until the next claim replaces it.
+	lapsed *Claim
 
 	// extras: the unknown-key passthrough's carrier (passthrough.go states the
 	// contract once). *** Task must NEVER grow a MarshalJSON method *** — the
@@ -315,8 +457,8 @@ type ChecklistItem struct {
 	Done bool   `json:"done"`
 }
 
-// BodyPath returns the canonical relative body path for an id. Both the store
-// and the marshaller use this so the Body field is never hand-assembled.
+// BodyPath returns the relative body path for an id — the one place the path
+// is spelled. No shard stores it: the id decides it.
 func BodyPath(id string) string { return "bodies/" + id + ".md" }
 
 // TaskPath returns the canonical relative metadata-shard path for an id — the
@@ -332,6 +474,21 @@ const (
 	EstimateMin = 1
 	EstimateMax = 5
 )
+
+// Delegated reports whether the task is worked by a repo it does not belong
+// to: AssigneeRepo is set and names none of Repos. It is `-q is:delegated`'s
+// test, and repo names compare as they do everywhere else (case-folded).
+func (t *Task) Delegated() bool {
+	if t.AssigneeRepo == "" {
+		return false
+	}
+	for _, r := range t.Repos {
+		if strings.EqualFold(r, t.AssigneeRepo) {
+			return false
+		}
+	}
+	return true
+}
 
 // ROI is the derived return-on-investment, Value/Effort — the signal an agent
 // uses to pick the next task. It is computed, never stored, so editing value or
@@ -358,9 +515,10 @@ func CloneTask(t Task) Task {
 	t.Value = cloneInt(t.Value)
 	t.Effort = cloneInt(t.Effort)
 	t.Closed = cloneTime(t.Closed)
-	t.Reviewed = cloneTime(t.Reviewed)
 	t.Due = cloneTime(t.Due)
 	t.RepeatAnchor = cloneTime(t.RepeatAnchor)
+	t.Claim = cloneClaim(t.Claim)
+	t.lapsed = cloneClaim(t.lapsed)
 	t.extras = cloneExtras(t.extras)
 	return t
 }

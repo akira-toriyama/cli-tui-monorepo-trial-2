@@ -70,7 +70,7 @@ func TestRemoveTasksRefusesWhileReferenced(t *testing.T) {
 	if len(refs.Deps) != 1 || refs.Deps[0] != (DepEdge{From: y.ID, To: x.ID}) {
 		t.Errorf("deps = %+v", refs.Deps)
 	}
-	if len(refs.Links) != 1 || refs.Links[0] != (LinkRef{Body: z.ID, To: x.ID}) {
+	if len(refs.Links) != 1 || refs.Links[0] != (LinkRef{From: z.ID, To: x.ID}) {
 		t.Errorf("links = %+v", refs.Links)
 	}
 	if refs.Members == nil || refs.EpicDeps == nil {
@@ -155,12 +155,12 @@ func TestRemoveTasksChainAndAllOrNothing(t *testing.T) {
 	}
 }
 
-// A box's references are its members, the boxes that wait on it, and the
+// An epic's references are its members, the epics that wait on it, and the
 // [[e-…]] links in other bodies; --force unfiles, drops the edge, de-links,
 // and deletes shard + body.
 func TestRemoveEpicRefusesThenForceSevers(t *testing.T) {
 	a := newApp()
-	box, _ := a.EpicAdd("box", EpicAddOpts{Repos: []string{"o/r"}})
+	box, _ := a.EpicAdd("epic", EpicAddOpts{Repos: []string{"o/r"}})
 	later, _ := a.EpicAdd("later", EpicAddOpts{Repos: []string{"o/r"}})
 	if _, _, err := a.EpicAddDeps(later.ID, []string{box.ID}); err != nil {
 		t.Fatal(err)
@@ -176,14 +176,14 @@ func TestRemoveEpicRefusesThenForceSevers(t *testing.T) {
 	if len(refs.EpicDeps) != 1 || refs.EpicDeps[0] != (DepEdge{From: later.ID, To: box.ID}) {
 		t.Errorf("epic deps = %+v", refs.EpicDeps)
 	}
-	if len(refs.Links) != 1 || refs.Links[0] != (LinkRef{Body: z.ID, To: box.ID}) {
+	if len(refs.Links) != 1 || refs.Links[0] != (LinkRef{From: z.ID, To: box.ID}) {
 		t.Errorf("links = %+v", refs.Links)
 	}
 	if _, ok, _ := a.Store.LoadEpic(box.ID); !ok {
-		t.Fatal("a refusal removed the box")
+		t.Fatal("a refusal removed the epic")
 	}
 
-	rep, err := a.RemoveEpic("box", RemoveOpts{Force: true, Apply: true}) // by title
+	rep, err := a.RemoveEpic("epic", RemoveOpts{Force: true, Apply: true}) // by title
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,32 +209,6 @@ func TestRemoveEpicRefusesThenForceSevers(t *testing.T) {
 		t.Errorf("body = %q", body)
 	}
 	if _, err := a.RemoveEpic(box.ID, RemoveOpts{}); core.AsError(err) == nil || core.AsError(err).Kind != core.KindEpicNotFound {
-		t.Errorf("a removed box must be epic-not-found: %v", err)
-	}
-}
-
-// rm is guarded like every write: on the target, and under --force on every
-// entity it edits — even when the target itself sits in a free repo.
-func TestSessionGuardCoversRemove(t *testing.T) {
-	a, _ := guardedApp(t, time.Second, false)
-	var x, free, waits *core.Task
-	var box *core.Epic
-	offGuard(a, func() {
-		x, _ = a.Add("occupied", AddOpts{Repos: []string{"o/glyph"}})
-		free, _ = a.Add("free", AddOpts{Repos: []string{"o/furrow"}})
-		waits, _ = a.Add("waits", AddOpts{Repos: []string{"o/glyph"}, Deps: []string{free.ID}})
-		box, _ = a.EpicAdd("box", EpicAddOpts{Repos: []string{"o/glyph"}})
-	})
-	_, err := a.RemoveTasks([]string{x.ID}, RemoveOpts{Apply: true})
-	wantSessionBusy(t, err, x.ID)
-	_, err = a.RemoveTasks([]string{free.ID}, RemoveOpts{Force: true, Apply: true})
-	wantSessionBusy(t, err, waits.ID)
-	_, err = a.RemoveEpic(box.ID, RemoveOpts{Apply: true})
-	wantSessionBusy(t, err, box.ID)
-	if _, _, err := a.Get(free.ID); err != nil {
-		t.Fatalf("a refused --force removed the target: %v", err)
-	}
-	if _, err := a.RemoveTasks([]string{free.ID}, RemoveOpts{Apply: true}); core.AsError(err) == nil || core.AsError(err).Kind != core.KindReferenced {
-		t.Errorf("without --force the reference refusal comes first: %v", err)
+		t.Errorf("a removed epic must be epic-not-found: %v", err)
 	}
 }

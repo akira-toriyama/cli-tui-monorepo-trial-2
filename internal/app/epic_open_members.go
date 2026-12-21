@@ -1,7 +1,7 @@
 package app
 
 // EpicOpenMember is one member `epic done` leaves behind: a task still in a
-// NON-TERMINAL lane under the box that just closed — exactly the set
+// NON-TERMINAL lane under the epic that just closed — exactly the set
 // core.EpicProblems raises `epic-closed` for, so the disclosure and the lint
 // warning can never count different things.
 //
@@ -10,26 +10,26 @@ package app
 // `epic-closed` clears the moment the task closes; a REPEATING member's does
 // not — closing it mints the next occurrence, which inherits `epic` (repeat.go:
 // the occurrence carries everything the close did not settle) and so re-raises
-// the warn under the same closed box every cycle. Not a defect to refuse: the
+// the warn under the same closed epic every cycle. Not a defect to refuse: the
 // remedy is one `furrow set <live-id> -e <open-epic>`, which every later
 // occurrence inherits in turn. Disclosing it at close time is what makes that
 // choice visible while the operator is still looking.
 type EpicOpenMember struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Lane  string `json:"lane"`
 	// Repeat carries no omitempty on purpose: "" is the ANSWER "this member does
 	// not recur", and a consumer must read it rather than infer it from a key
 	// that is not there.
 	Repeat string `json:"repeat"`
 }
 
-// EpicOpenMembers lists the box's members still in a non-terminal lane, in the
+// EpicOpenMembers lists the epic's members still in a non-terminal lane, in the
 // canonical read order (lane, priority, id) every list read uses — it goes
 // through ListItems for exactly that reason, so two views of the same members
 // can never disagree about their order (`epic show --json` keeps it too; its
 // text groups the rows by dep stage). Board-wide: no repo scope narrows it, because the
-// box being closed is not scoped either and a member hidden by the reader's cwd
+// epic being closed is not scoped either and a member hidden by the reader's cwd
 // would be left behind in silence.
 //
 // It is DISPLAY data in the shape of PreviousActiveSuggest: computed AFTER the
@@ -45,10 +45,10 @@ func (a *App) EpicOpenMembers(epicID string) []EpicOpenMember {
 	out := []EpicOpenMember{}
 	for i := range items {
 		t := &items[i].Task
-		if a.Cfg.IsTerminal(t.Status) {
+		if a.Cfg.IsTerminal(t.Lane) {
 			continue // a done or parked member predating the close is not left behind
 		}
-		out = append(out, EpicOpenMember{ID: t.ID, Title: t.Title, Status: t.Status, Repeat: t.Repeat})
+		out = append(out, EpicOpenMember{ID: t.ID, Title: t.Title, Lane: t.Lane, Repeat: t.Repeat})
 	}
 	return out
 }

@@ -16,8 +16,8 @@ import (
 
 func TestCLINextReasons(t *testing.T) {
 	initStore(t)
-	base := addTask(t, "base", "-s", "ready")
-	follow := addTask(t, "follow", "-s", "ready", "--dep", base)
+	base := addTask(t, "base", "--lane", "ready")
+	follow := addTask(t, "follow", "--lane", "ready", "--dep", base)
 	run(t, "done", base) // base leaves next; follow becomes actionable
 
 	out, code := run(t, "--json", "next")
@@ -29,7 +29,7 @@ func TestCLINextReasons(t *testing.T) {
 		Reason struct {
 			InNextLane    string   `json:"in_next_lane"`
 			DepsSatisfied []string `json:"deps_satisfied"`
-		} `json:"reason"`
+		} `json:"why"`
 	}
 	if err := json.Unmarshal([]byte(out), &views); err != nil {
 		t.Fatalf("next --json should be an array with reasons, got %v:\n%s", err, out)
@@ -39,7 +39,7 @@ func TestCLINextReasons(t *testing.T) {
 		Reason struct {
 			InNextLane    string   `json:"in_next_lane"`
 			DepsSatisfied []string `json:"deps_satisfied"`
-		} `json:"reason"`
+		} `json:"why"`
 	}
 	for i := range views {
 		if views[i].ID == follow {
@@ -50,17 +50,17 @@ func TestCLINextReasons(t *testing.T) {
 		t.Fatalf("%s (follow) should be actionable after its dep is done:\n%s", follow, out)
 	}
 	if got.Reason.InNextLane != "ready" {
-		t.Errorf("reason.in_next_lane = %q, want ready", got.Reason.InNextLane)
+		t.Errorf("why.in_next_lane = %q, want ready", got.Reason.InNextLane)
 	}
 	if len(got.Reason.DepsSatisfied) != 1 || got.Reason.DepsSatisfied[0] != base {
-		t.Errorf("reason.deps_satisfied = %v, want [%s]", got.Reason.DepsSatisfied, base)
+		t.Errorf("why.deps_satisfied = %v, want [%s]", got.Reason.DepsSatisfied, base)
 	}
 }
 
 func TestCLIDoneAndNextFlow(t *testing.T) {
 	initStore(t)
-	base := addTask(t, "base", "-s", "ready")
-	addTask(t, "dependent", "-s", "ready", "--dep", base)
+	base := addTask(t, "base", "--lane", "ready")
+	addTask(t, "dependent", "--lane", "ready", "--dep", base)
 
 	out, _ := run(t, "next", "--ndjson")
 	if strings.Contains(out, "dependent") {
@@ -100,10 +100,10 @@ func TestCLIArchiveRepoScope(t *testing.T) {
 	}
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	idx, _ := ia.Store.Load()
-	idx.Add(core.Task{ID: "t-aaa1", Title: "a done", Status: "done", Priority: 100,
-		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/a"}, Body: core.BodyPath("t-aaa1")})
-	idx.Add(core.Task{ID: "t-bbb1", Title: "b done", Status: "done", Priority: 110,
-		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/b"}, Body: core.BodyPath("t-bbb1")})
+	idx.Add(core.Task{ID: "t-aaa1", Title: "a done", Lane: "done", Priority: 100,
+		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/a"}})
+	idx.Add(core.Task{ID: "t-bbb1", Title: "b done", Lane: "done", Priority: 110,
+		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/b"}})
 	ia.Store.Save(idx)
 	ia.Store.SaveBody("t-aaa1", "# a\n")
 	ia.Store.SaveBody("t-bbb1", "# b\n")
@@ -147,10 +147,10 @@ func TestCLIArchiveSweepNamesItsScope(t *testing.T) {
 	}
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	idx, _ := ia.Store.Load()
-	idx.Add(core.Task{ID: "t-aaa1", Title: "a done", Status: "done", Priority: 100,
-		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/a"}, Body: core.BodyPath("t-aaa1")})
-	idx.Add(core.Task{ID: "t-bbb1", Title: "b done", Status: "done", Priority: 110,
-		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/b"}, Body: core.BodyPath("t-bbb1")})
+	idx.Add(core.Task{ID: "t-aaa1", Title: "a done", Lane: "done", Priority: 100,
+		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/a"}})
+	idx.Add(core.Task{ID: "t-bbb1", Title: "b done", Lane: "done", Priority: 110,
+		Created: old, Updated: old, Closed: &old, Repos: []string{"owner/b"}})
 	if err := ia.Store.Save(idx); err != nil {
 		t.Fatal(err)
 	}
@@ -178,25 +178,25 @@ func TestCLIArchiveSweepNamesItsScope(t *testing.T) {
 	}
 }
 
-// TestCLIListMultiValueOR pins the -s/-l comma = OR plumbing end-to-end through
+// TestCLIListMultiValueOR pins the --lane/-l comma = OR plumbing end-to-end through
 // the real cobra flags. The OR semantics rely on the comma reaching the app layer
-// intact: both -s and -l are StringArrayVar (which, unlike StringSliceVar, does
+// intact: both --lane and -l are StringArrayVar (which, unlike StringSliceVar, does
 // NOT split on commas — joinOrFilter re-joins the repeats and the single
 // app-layer split stays the one parser). If a maintainer ever switched either to
 // StringSliceVarP or added a CLI-layer split, cobra would consume the comma and
 // this test would fail where the app-level TestListMultiValueOR could not see it.
 func TestCLIListMultiValueOR(t *testing.T) {
 	initStore(t)
-	addTask(t, "i-bug", "-s", "inbox", "-l", "bug")
-	addTask(t, "b-urgent", "-s", "backlog", "-l", "urgent")
-	addTask(t, "r-bug", "-s", "ready", "-l", "bug")
+	addTask(t, "i-bug", "--lane", "inbox", "-l", "bug")
+	addTask(t, "b-urgent", "--lane", "backlog", "-l", "urgent")
+	addTask(t, "r-bug", "--lane", "ready", "-l", "bug")
 
-	out, code := run(t, "--ndjson", "ls", "-s", "inbox,backlog")
+	out, code := run(t, "--ndjson", "ls", "--lane", "inbox,backlog")
 	if code != 0 {
-		t.Fatalf("ls -s exit = %d:\n%s", code, out)
+		t.Fatalf("ls --lane exit = %d:\n%s", code, out)
 	}
 	if !strings.Contains(out, "i-bug") || !strings.Contains(out, "b-urgent") || strings.Contains(out, "r-bug") {
-		t.Errorf("`ls -s inbox,backlog` should OR to i-bug + b-urgent only:\n%s", out)
+		t.Errorf("`ls --lane inbox,backlog` should OR to i-bug + b-urgent only:\n%s", out)
 	}
 
 	out, _ = run(t, "--ndjson", "ls", "-l", "bug,urgent")
@@ -206,72 +206,72 @@ func TestCLIListMultiValueOR(t *testing.T) {
 		}
 	}
 
-	out, _ = run(t, "--ndjson", "ls", "-s", "inbox,backlog", "-l", "bug")
+	out, _ = run(t, "--ndjson", "ls", "--lane", "inbox,backlog", "-l", "bug")
 	if !strings.Contains(out, "i-bug") || strings.Contains(out, "b-urgent") || strings.Contains(out, "r-bug") {
-		t.Errorf("`ls -s inbox,backlog -l bug` should AND to i-bug only:\n%s", out)
+		t.Errorf("`ls --lane inbox,backlog -l bug` should AND to i-bug only:\n%s", out)
 	}
 }
 
-// TestCLILsStatusRepeatUnion pins t-1bwc: a REPEATED -s (as opposed to a single
-// comma-joined -s) unions its lanes instead of silently keeping only the last —
+// TestCLILsStatusRepeatUnion pins t-1bwc: a REPEATED --lane (as opposed to a single
+// comma-joined --lane) unions its lanes instead of silently keeping only the last —
 // the "silent last-wins" trap of the old StringVarP flag. It is order-independent,
-// composes with a comma within one -s, and is shared by every -s command (ls +
+// composes with a comma within one --lane, and is shared by every --lane command (ls +
 // search proven here; stats reuses the same joinOrFilter helper).
 func TestCLILsStatusRepeatUnion(t *testing.T) {
 	initStore(t)
-	addTask(t, "i-task", "-s", "inbox")
-	addTask(t, "b-task", "-s", "backlog")
-	addTask(t, "r-task", "-s", "ready")
+	addTask(t, "i-task", "--lane", "inbox")
+	addTask(t, "b-task", "--lane", "backlog")
+	addTask(t, "r-task", "--lane", "ready")
 
-	// repeated -s unions (the fix): -s inbox -s backlog matches the first two, not
+	// repeated --lane unions (the fix): --lane inbox --lane backlog matches the first two, not
 	// just the last (which was the pre-fix behavior: backlog only).
-	out, code := run(t, "--ndjson", "ls", "-s", "inbox", "-s", "backlog")
+	out, code := run(t, "--ndjson", "ls", "--lane", "inbox", "--lane", "backlog")
 	if code != 0 {
-		t.Fatalf("ls -s inbox -s backlog exit = %d:\n%s", code, out)
+		t.Fatalf("ls --lane inbox --lane backlog exit = %d:\n%s", code, out)
 	}
 	if !strings.Contains(out, "i-task") || !strings.Contains(out, "b-task") || strings.Contains(out, "r-task") {
-		t.Errorf("repeated -s should OR to i-task + b-task only:\n%s", out)
+		t.Errorf("repeated --lane should OR to i-task + b-task only:\n%s", out)
 	}
 
 	// order-independent: the reversed spelling must union identically (the old bug
-	// was order-sensitive — the LAST -s won).
-	out, _ = run(t, "--ndjson", "ls", "-s", "backlog", "-s", "inbox")
+	// was order-sensitive — the LAST --lane won).
+	out, _ = run(t, "--ndjson", "ls", "--lane", "backlog", "--lane", "inbox")
 	if !strings.Contains(out, "i-task") || !strings.Contains(out, "b-task") || strings.Contains(out, "r-task") {
-		t.Errorf("reversed repeated -s should union identically:\n%s", out)
+		t.Errorf("reversed repeated --lane should union identically:\n%s", out)
 	}
 
-	out, _ = run(t, "--ndjson", "ls", "-s", "inbox,backlog", "-s", "ready")
+	out, _ = run(t, "--ndjson", "ls", "--lane", "inbox,backlog", "--lane", "ready")
 	for _, want := range []string{"i-task", "b-task", "r-task"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("comma+repeat -s should include %q:\n%s", want, out)
+			t.Errorf("comma+repeat --lane should include %q:\n%s", want, out)
 		}
 	}
 
 	// an unknown token in ANY repeat still fails fast (exit 2 + candidates), the
-	// same closed-vocabulary contract a single -s honors.
-	fe, _ := runErr(t, "ls", "-s", "inbox", "-s", "ghost")
+	// same closed-vocabulary contract a single --lane honors.
+	fe, _ := runErr(t, "ls", "--lane", "inbox", "--lane", "ghost")
 	if fe == nil || fe.Code != core.CodeValidation || len(fe.Candidates) == 0 {
-		t.Errorf("a bad lane in a repeated -s should exit 2 with candidates, got %+v", fe)
+		t.Errorf("a bad lane in a repeated --lane should exit 2 with candidates, got %+v", fe)
 	}
 
-	// the fix is shared by every -s command via joinOrFilter: search unions too.
-	out, _ = run(t, "--ndjson", "search", "task", "-s", "inbox", "-s", "backlog")
+	// the fix is shared by every --lane command via joinOrFilter: search unions too.
+	out, _ = run(t, "--ndjson", "search", "task", "--lane", "inbox", "--lane", "backlog")
 	if !strings.Contains(out, "i-task") || !strings.Contains(out, "b-task") || strings.Contains(out, "r-task") {
-		t.Errorf("search should honor repeated -s the same way:\n%s", out)
+		t.Errorf("search should honor repeated --lane the same way:\n%s", out)
 	}
 }
 
 // TestCLILabelRepeatUnion pins t-k1sr: a REPEATED -l unions its tags instead of
 // silently keeping only the last — the same "silent last-wins" trap #128 fixed
-// for -s, now closed for -l. It is order-independent, composes with a comma
+// for --lane, now closed for -l. It is order-independent, composes with a comma
 // within one -l, is shared by every -l command (ls/next/search/revisit/stats
 // all proven here), and does NOT regress the single-token DidYouMeanRepo guard
 // (the -l-specific risk of comma-joining).
 func TestCLILabelRepeatUnion(t *testing.T) {
 	initStore(t)
-	addTask(t, "wip bug", "-s", "ready", "-l", "bug")
-	addTask(t, "wip urgent", "-s", "ready", "-l", "urgent")
-	addTask(t, "wip chore", "-s", "ready", "-l", "chore")
+	addTask(t, "wip bug", "--lane", "ready", "-l", "bug")
+	addTask(t, "wip urgent", "--lane", "ready", "-l", "urgent")
+	addTask(t, "wip chore", "--lane", "ready", "-l", "chore")
 
 	// repeated -l unions (the fix): -l bug -l urgent matches the first two, not
 	// just the last (the pre-fix behavior was chore/urgent-only, order-dependent).
@@ -330,7 +330,7 @@ func TestCLILabelRepeatUnion(t *testing.T) {
 
 	// DidYouMeanRepo must NOT regress. Seed a repo-scoped task so a label that
 	// happens to name that repo triggers the did-you-mean guard.
-	addTask(t, "in webapp", "-s", "ready", "-r", "owner/webapp")
+	addTask(t, "in webapp", "--lane", "ready", "-r", "owner/webapp")
 	// a SINGLE -l naming a repo (and matching no tag) still exits 2 pointing at -r.
 	fe, _ := runErr(t, "ls", "-l", "webapp")
 	if fe == nil || fe.Code != core.CodeValidation || len(fe.Candidates) == 0 {
@@ -347,21 +347,21 @@ func TestCLILabelRepeatUnion(t *testing.T) {
 	}
 }
 
-// TestCLILsUnknownLaneExit2 pins that a typo'd -s lane fails fast (exit 2)
+// TestCLILsUnknownLaneExit2 pins that a typo'd --lane lane fails fast (exit 2)
 // carrying the configured lanes in the error's candidates array — not a silent
 // [] exit 0 — even when a comma filter mixes a known and an unknown token. This
 // is the read-side symmetry with move/add (t-bec7 案B).
 func TestCLILsUnknownLaneExit2(t *testing.T) {
 	initStore(t)
-	addTask(t, "i", "-s", "inbox")
+	addTask(t, "i", "--lane", "inbox")
 
 	for _, bad := range []string{"in_progress", "inbox,ghost"} {
-		fe, _ := runErr(t, "ls", "-s", bad)
+		fe, _ := runErr(t, "ls", "--lane", bad)
 		if fe == nil || fe.Code != core.CodeValidation {
-			t.Fatalf("ls -s %q should exit 2, got %+v", bad, fe)
+			t.Fatalf("ls --lane %q should exit 2, got %+v", bad, fe)
 		}
 		if len(fe.Candidates) == 0 {
-			t.Errorf("ls -s %q error should carry lane candidates, got %+v", bad, fe)
+			t.Errorf("ls --lane %q error should carry lane candidates, got %+v", bad, fe)
 		}
 	}
 }
@@ -370,9 +370,9 @@ func TestCLILsUnknownLaneExit2(t *testing.T) {
 // task; a non-done id is exit 2; --older-than/-r can't combine with an id list.
 func TestCLIArchiveByID(t *testing.T) {
 	initStore(t)
-	doneID := addTask(t, "finished", "-s", "ready")
+	doneID := addTask(t, "finished", "--lane", "ready")
 	run(t, "done", doneID)
-	openID := addTask(t, "in flight", "-s", "ready")
+	openID := addTask(t, "in flight", "--lane", "ready")
 
 	// a non-done id is refused (exit 2) — you can't strand live work in archive/.
 	if _, code := run(t, "archive", openID, "--yes"); code != int(core.CodeValidation) {
@@ -394,42 +394,13 @@ func TestCLIArchiveByID(t *testing.T) {
 	}
 }
 
-// TestCLIMigrateAppliesLabel pins that `migrate --label` stamps the label on
-// every imported task (the unblocker for importing into a label-required
-// cross-repo store). Verified via the label filter: `ls -l facet` must return
-// every migrated task, and a different label must match nothing.
-func TestCLIMigrateAppliesLabel(t *testing.T) {
-	initStore(t)
-	src := filepath.Join(t.TempDir(), "Task.md")
-	md := "# Demo\n\n## 🎯 Open\n\n### 1. First task\nDetail one.\n\n### 2. Second task\nDetail two.\n"
-	if err := os.WriteFile(src, []byte(md), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, code := run(t, "migrate", src, "--label", "facet", "--yes"); code != 0 {
-		t.Fatalf("migrate --yes exit = %d", code)
-	}
-	// Filtering by the applied label returns every imported task.
-	out, code := run(t, "ls", "-l", "facet", "--json")
-	if code != 0 {
-		t.Fatalf("ls -l facet exit = %d", code)
-	}
-	if !strings.Contains(out, "First task") || !strings.Contains(out, "Second task") {
-		t.Errorf("facet-labeled ls missing migrated tasks:\n%s", out)
-	}
-	// A different label matches nothing (the label is specifically facet).
-	out, _ = run(t, "ls", "-l", "other", "--json")
-	if strings.Contains(out, "First task") || strings.Contains(out, "Second task") {
-		t.Errorf("ls -l other should not return the facet tasks:\n%s", out)
-	}
-}
-
 // TestCLIApplyDryRunWritesNothing pins the local-gate use of `apply --dry-run`
 // (the footer check before `gh pr create`): the store directory is
 // byte-identical before and after, the exit code is the real apply's (a bad
 // lane is still 2), and the report is the same shape plus dry_run.
 func TestCLIApplyDryRunWritesNothing(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "task one", "-s", "ready")
+	id := addTask(t, "task one", "--lane", "ready")
 	dir := os.Getenv(app.EnvDir)
 
 	snapshot := func() map[string]string {
@@ -453,7 +424,7 @@ func TestCLIApplyDryRunWritesNothing(t *testing.T) {
 	}
 
 	before := snapshot()
-	out, code := runIn(t, "SetStatus-task: "+id+" done\n", "apply", "--on", "merge", "--ref", "x#1", "--dry-run")
+	out, code := runIn(t, "SetLane-task: "+id+" done\n", "apply", "--on", "merge", "--source", "x#1", "--dry-run")
 	if code != 0 {
 		t.Fatalf("dry-run exit %d:\n%s", code, out)
 	}
@@ -464,9 +435,9 @@ func TestCLIApplyDryRunWritesNothing(t *testing.T) {
 		t.Errorf("dry-run changed the store directory")
 	}
 
-	out, code = runIn(t, "SetStatus-task: "+id+" ghostlane\n", "--json", "apply", "--on", "merge", "--dry-run")
-	if code != 2 {
-		t.Errorf("a bad lane under --dry-run should exit 2 like a real apply, got %d:\n%s", code, out)
+	out, code = runIn(t, "SetLane-task: "+id+" ghostlane\n", "--json", "apply", "--on", "merge", "--dry-run")
+	if code != 1 {
+		t.Errorf("a bad lane under --dry-run should exit 1 like a real apply, got %d:\n%s", code, out)
 	}
 	if !strings.Contains(out, `"dry_run": true`) || !strings.Contains(out, `"candidates"`) {
 		t.Errorf("dry-run --json should carry dry_run and the lane candidates:\n%s", out)
@@ -476,7 +447,7 @@ func TestCLIApplyDryRunWritesNothing(t *testing.T) {
 	}
 
 	// The real apply afterwards is unaffected by the previews.
-	if _, code := runIn(t, "SetStatus-task: "+id+" done\n", "apply", "--on", "merge"); code != 0 {
+	if _, code := runIn(t, "SetLane-task: "+id+" done\n", "apply", "--on", "merge"); code != 0 {
 		t.Errorf("real apply after previews exit %d", code)
 	}
 }
@@ -487,11 +458,11 @@ func TestCLIApplyDryRunWritesNothing(t *testing.T) {
 // at exit 0, in the preview as in the real apply (t-9vtf).
 func TestCLIApplyReportsAKeptDirective(t *testing.T) {
 	initStore(t)
-	spin := addTask(t, "spun off", "-s", "backlog")
-	closed := addTask(t, "closed early", "-s", "in-progress")
+	spin := addTask(t, "spun off", "--lane", "backlog")
+	closed := addTask(t, "closed early", "--lane", "in-progress")
 	mustRun(t, "done", closed)
 
-	open := "SetStatus-task: " + spin + " backlog\n"
+	open := "SetLane-task: " + spin + " backlog\n"
 	why := "note: " + spin + " stays in backlog: the footer's backlog comes before --open-lane in-progress"
 	for _, step := range []struct {
 		args []string
@@ -501,26 +472,28 @@ func TestCLIApplyReportsAKeptDirective(t *testing.T) {
 		{nil, spin + "  kept in backlog, annotated\n"},
 		{[]string{"--dry-run"}, spin + "  would be kept in backlog\n"},
 	} {
-		so, se, code := runSplitIn(t, open, append([]string{"apply", "--on", "open", "--ref", "x#1"}, step.args...)...)
+		so, se, code := runSplitIn(t, open, append([]string{"apply", "--on", "open", "--source", "x#1"}, step.args...)...)
 		if code != 0 || so != step.line || !strings.Contains(se, why) {
 			t.Errorf("apply --on open %v: exit %d, stdout %q (want %q), stderr:\n%s", step.args, code, so, step.line, se)
 		}
 	}
 
-	merge := "SetStatus-task: " + closed + " in-progress\n"
-	so, _, code := runSplitIn(t, merge, "--json", "apply", "--on", "merge", "--ref", "x#2")
+	merge := "SetLane-task: " + closed + " in-progress\n"
+	so, _, code := runSplitIn(t, merge, "--json", "apply", "--on", "merge", "--source", "x#2")
 	var res struct {
 		Outcomes []struct {
-			Action, To, Kept string
+			Action string `json:"action"`
+			To     string `json:"to"`
+			Kept   string `json:"kept_reason"`
 		} `json:"outcomes"`
 	}
 	if err := json.Unmarshal([]byte(so), &res); err != nil {
 		t.Fatalf("apply --json: %v\n%s", err, so)
 	}
-	if code != 0 || len(res.Outcomes) != 1 || res.Outcomes[0] != (struct{ Action, To, Kept string }{"annotated", "done", app.KeptTaskTerminal}) {
+	if code != 0 || len(res.Outcomes) != 1 || res.Outcomes[0].Action != "annotated" || res.Outcomes[0].To != "done" || res.Outcomes[0].Kept != app.KeptTaskTerminal {
 		t.Errorf("a merge over a done task must report it kept (exit %d):\n%s", code, so)
 	}
-	so, se, code := runSplitIn(t, merge, "apply", "--on", "merge", "--ref", "x#2")
+	so, se, code := runSplitIn(t, merge, "apply", "--on", "merge", "--source", "x#2")
 	if code != 0 || so != closed+"  kept in done\n" || !strings.Contains(se, "note: "+closed+" stays in done: a merge does not reopen a task in a terminal lane") {
 		t.Errorf("human re-run: exit %d, stdout %q, stderr:\n%s", code, so, se)
 	}

@@ -14,15 +14,15 @@ import (
 // `epic done` report work lint is deliberately silent about.
 func TestEpicOpenMembersCountsWhatEpicClosedWarnsAbout(t *testing.T) {
 	a := newRepeatApp(defaultNow)
-	eid := mustEpic(t, a, "box", EpicAddOpts{})
+	eid := mustEpic(t, a, "epic", EpicAddOpts{})
 	chore := mustAddRepeating(t, a, "daily chore", "2026-06-26", "daily", AddOpts{Epic: eid})
-	plain := mustAdd(t, a, "plain member", AddOpts{Epic: eid, Status: "ready"})
-	parked := mustAdd(t, a, "parked member", AddOpts{Epic: eid, Status: "icebox"})
+	plain := mustAdd(t, a, "plain member", AddOpts{Epic: eid, Lane: "ready"})
+	parked := mustAdd(t, a, "parked member", AddOpts{Epic: eid, Lane: "icebox"})
 	shut := mustAdd(t, a, "finished member", AddOpts{Epic: eid})
 	if _, err := a.Done(shut.ID); err != nil {
 		t.Fatal(err)
 	}
-	mustAdd(t, a, "another box's member", AddOpts{Epic: mustEpic(t, a, "other box", EpicAddOpts{})})
+	mustAdd(t, a, "another epic's member", AddOpts{Epic: mustEpic(t, a, "other epic", EpicAddOpts{})})
 
 	if _, _, err := a.EpicDone(eid, ""); err != nil {
 		t.Fatalf("epic done: %v", err)
@@ -44,7 +44,7 @@ func TestEpicOpenMembersCountsWhatEpicClosedWarnsAbout(t *testing.T) {
 	if m, ok := byID[chore.ID]; !ok || m.Repeat != "FREQ=DAILY" {
 		t.Errorf("repeating member = %+v (present=%v), want its rule carried — it is the one the disclosure calls out", m, ok)
 	}
-	if m, ok := byID[plain.ID]; !ok || m.Repeat != "" || m.Status != "ready" {
+	if m, ok := byID[plain.ID]; !ok || m.Repeat != "" || m.Lane != "ready" {
 		t.Errorf("plain member = %+v (present=%v), want repeat \"\" and its lane", m, ok)
 	}
 
@@ -58,7 +58,7 @@ func TestEpicOpenMembersCountsWhatEpicClosedWarnsAbout(t *testing.T) {
 		t.Fatal(err)
 	}
 	warned := 0
-	for _, p := range core.EpicProblems(idx, epics, a.Cfg.Terminal, nil) {
+	for _, p := range core.EpicProblems(idx, epics, a.Cfg.Terminal, nil, false) {
 		if p.Code == "epic-closed" {
 			warned++
 		}
@@ -73,7 +73,7 @@ func TestEpicOpenMembersCountsWhatEpicClosedWarnsAbout(t *testing.T) {
 // such instead of printing a false all-clear.
 func TestEpicOpenMembersOnABoxWithNothingOpen(t *testing.T) {
 	a := newApp()
-	eid := mustEpic(t, a, "box", EpicAddOpts{})
+	eid := mustEpic(t, a, "epic", EpicAddOpts{})
 	if got := a.EpicOpenMembers(eid); got == nil || len(got) != 0 {
 		t.Errorf("open members = %#v, want an empty non-nil slice", got)
 	}

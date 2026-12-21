@@ -14,8 +14,8 @@ import (
 
 func TestCLIAddAndFilterByRepo(t *testing.T) {
 	initStore(t)
-	fid := addTask(t, "furrow work", "-s", "ready", "-r", "akira-toriyama/furrow")
-	cid := addTask(t, "chord work", "-s", "ready", "-r", "akira-toriyama/chord")
+	fid := addTask(t, "furrow work", "--lane", "ready", "-r", "akira-toriyama/furrow")
+	cid := addTask(t, "chord work", "--lane", "ready", "-r", "akira-toriyama/chord")
 
 	out, code := run(t, "--json", "ls", "-r", "akira-toriyama/furrow")
 	if code != 0 || !strings.Contains(out, fid) || strings.Contains(out, cid) {
@@ -43,8 +43,8 @@ func TestCLIAddAndFilterByRepo(t *testing.T) {
 
 func TestCLIRepoAmbiguousShortNameExit2WithCandidates(t *testing.T) {
 	initStore(t)
-	addTask(t, "one", "-s", "ready", "-r", "akira-toriyama/furrow")
-	addTask(t, "two", "-s", "ready", "-r", "other-org/furrow")
+	addTask(t, "one", "--lane", "ready", "-r", "akira-toriyama/furrow")
+	addTask(t, "two", "--lane", "ready", "-r", "other-org/furrow")
 
 	fe, _ := runErr(t, "ls", "-r", "furrow")
 	if fe == nil || fe.Code != core.CodeValidation {
@@ -92,8 +92,8 @@ func TestRenderErrorCandidatesEnvelope(t *testing.T) {
 
 func TestCLIDidYouMeanGuard(t *testing.T) {
 	initStore(t)
-	addTask(t, "one", "-s", "ready", "-r", "akira-toriyama/furrow")
-	addTask(t, "two", "-s", "ready", "-r", "akira-toriyama/furrow")
+	addTask(t, "one", "--lane", "ready", "-r", "akira-toriyama/furrow")
+	addTask(t, "two", "--lane", "ready", "-r", "akira-toriyama/furrow")
 
 	// Arm 1 (fires): -l furrow matches nothing, but furrow names a repo.
 	fe, _ := runErr(t, "ls", "-l", "furrow")
@@ -116,7 +116,7 @@ func TestCLIDidYouMeanGuard(t *testing.T) {
 	}
 
 	// Arm 2 (unaffected): a pure tag with >0 matches lists normally.
-	tagged := addTask(t, "tagged", "-s", "ready", "-l", "furrow")
+	tagged := addTask(t, "tagged", "--lane", "ready", "-l", "furrow")
 	out, code := run(t, "--json", "ls", "-l", "furrow")
 	if code != 0 || !strings.Contains(out, tagged) {
 		t.Errorf("a matching pure tag must be unaffected (code %d):\n%s", code, out)
@@ -128,35 +128,37 @@ func TestCLIDidYouMeanGuard(t *testing.T) {
 	}
 }
 
-func TestCLIDraftsFlag(t *testing.T) {
+func TestCLIDraftsQuery(t *testing.T) {
 	initStore(t)
-	did := addTask(t, "a draft", "-s", "ready", "--draft")
-	rid := addTask(t, "attached", "-s", "ready", "-r", "o/r")
+	did := addTask(t, "a draft", "--lane", "ready", "--draft")
+	rid := addTask(t, "attached", "--lane", "ready", "-r", "o/r")
 
-	out, code := run(t, "--json", "ls", "--drafts")
+	out, code := run(t, "--json", "ls", "-q", "is:draft", "--all-repos")
 	if code != 0 || !strings.Contains(out, did) || strings.Contains(out, rid) {
-		t.Errorf("ls --drafts should list only the draft (code %d):\n%s", code, out)
+		t.Errorf("ls -q is:draft --all-repos should list only the draft (code %d):\n%s", code, out)
 	}
 	if _, code := run(t, "add", "x", "--draft", "-r", "o/r"); code != int(core.CodeValidation) {
 		t.Errorf("--draft with -r should exit 2, got %d", code)
 	}
-	// --drafts conflicts with -r (a draft has no repo to filter on).
-	if _, code := run(t, "ls", "--drafts", "-r", "o/r"); code != int(core.CodeValidation) {
-		t.Errorf("--drafts with -r should exit 2, got %d", code)
+	// A draft has no repo, so -r hides it: an empty read, and the note names
+	// the read that lists it.
+	so, se, code := runSplit(t, "--json", "ls", "-q", "is:draft", "-r", "o/r")
+	if code != 0 || strings.TrimSpace(so) != "[]" || se != "note: 1 draft(s) hidden — "+lsDraftsRemedy+draftRepoRemedy+"\n" {
+		t.Errorf("ls -q is:draft -r o/r: exit %d, stdout %q, stderr %q", code, so, se)
 	}
 }
 
 func TestCLIHiddenDraftsHintOnStderr(t *testing.T) {
 	initStore(t)
-	addTask(t, "a draft", "-s", "ready")
-	addTask(t, "attached", "-s", "ready", "-r", "akira-toriyama/furrow")
+	addTask(t, "a draft", "--lane", "ready")
+	addTask(t, "attached", "--lane", "ready", "-r", "akira-toriyama/furrow")
 
 	// -r hides the draft -> ONE stderr hint line; stdout stays pure data.
 	sout, se, code := runSplit(t, "--json", "ls", "-r", "furrow")
 	if code != 0 {
 		t.Fatalf("ls -r exit = %d", code)
 	}
-	if want := "note: 1 draft(s) hidden — furrow ls --drafts\n"; se != want {
+	if want := "note: 1 draft(s) hidden — furrow ls -q is:draft --all-repos" + draftRepoRemedy + "\n"; se != want {
 		t.Errorf("stderr = %q, want %q", se, want)
 	}
 	if strings.Contains(sout, "hidden") {
@@ -164,7 +166,7 @@ func TestCLIHiddenDraftsHintOnStderr(t *testing.T) {
 	}
 
 	_, se, _ = runSplit(t, "--json", "next", "-r", "furrow")
-	if !strings.Contains(se, "1 draft(s) hidden") {
+	if !strings.Contains(se, "1 draft(s) hidden — "+lsDraftsRemedy+draftRepoRemedy+"\n") {
 		t.Errorf("next -r should hint on stderr, got %q", se)
 	}
 
@@ -174,23 +176,14 @@ func TestCLIHiddenDraftsHintOnStderr(t *testing.T) {
 	}
 }
 
-func TestCLIRepoCommandMutatesAndReportsChanged(t *testing.T) {
+// bite-exempt: characterisation — `set --add-repo/--rm-repo` already resolved
+// and reported this way beside `repo`; with `repo` gone this is the pin left.
+func TestCLISetReposMutatesAndReportsChanged(t *testing.T) {
 	initStore(t)
-	seed := addTask(t, "seed", "-s", "ready", "-r", "akira-toriyama/furrow")
-	id := addTask(t, "edit me", "-s", "ready")
+	addTask(t, "seed", "--lane", "ready", "-r", "akira-toriyama/furrow")
+	id := addTask(t, "edit me", "--lane", "ready")
 
-	out, code := run(t, "--json", "repo", id, "--add", "furrow")
-	if code != 0 {
-		t.Fatalf("repo --add exit = %d:\n%s", code, out)
-	}
-	var res struct {
-		Before  *core.Task `json:"before"`
-		After   *core.Task `json:"after"`
-		Changed []string   `json:"changed"`
-	}
-	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		t.Fatalf("repo --json should be a mutation object: %v\n%s", err, out)
-	}
+	res := setOne(t, id, "--add-repo", "furrow")
 	if !reflect.DeepEqual(res.After.Repos, []string{"akira-toriyama/furrow"}) {
 		t.Errorf("after repos = %v (short name should resolve)", res.After.Repos)
 	}
@@ -198,28 +191,21 @@ func TestCLIRepoCommandMutatesAndReportsChanged(t *testing.T) {
 		t.Errorf("changed should include repos, got %v", res.Changed)
 	}
 
-	// --rm detaches (short form accepted).
-	out, _ = run(t, "--json", "repo", id, "--rm", "furrow")
-	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		t.Fatal(err)
-	}
+	// --rm-repo detaches (short form accepted).
+	res = setOne(t, id, "--rm-repo", "furrow")
 	if len(res.After.Repos) != 0 || !slices.Contains(res.Changed, "repos") {
 		t.Errorf("rm should empty repos + report the change: %+v %v", res.After.Repos, res.Changed)
 	}
 
-	// strict --add: a bare unknown name is exit 2, never a silent new repo.
-	if _, code := run(t, "repo", id, "--add", "not-a-repo"); code != int(core.CodeValidation) {
-		t.Errorf("strict --add should exit 2 on a bare unknown name, got %d", code)
+	// strict --add-repo: a bare unknown name is exit 2, never a silent new repo.
+	if _, code := run(t, "set", id, "--add-repo", "not-a-repo"); code != int(core.CodeValidation) {
+		t.Errorf("strict --add-repo should exit 2 on a bare unknown name, got %d", code)
 	}
-	if _, code := run(t, "repo", id); code != int(core.CodeValidation) {
-		t.Errorf("repo with no flags should exit 2, got %d", code)
-	}
-	_ = seed
 }
 
 func TestCLIAddStdinWithRepo(t *testing.T) {
 	initStore(t)
-	out, code := runIn(t, "alpha\nbeta\n", "--ndjson", "add", "--stdin", "-s", "ready", "-r", "akira-toriyama/furrow")
+	out, code := runIn(t, "alpha\nbeta\n", "--ndjson", "add", "--stdin", "--lane", "ready", "-r", "akira-toriyama/furrow")
 	if code != 0 {
 		t.Fatalf("add --stdin -r exit = %d:\n%s", code, out)
 	}
@@ -240,7 +226,7 @@ func TestCLIAddStdinWithRepo(t *testing.T) {
 
 func TestCLIRevisitNoRepoReason(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "a draft", "-s", "ready", "--value", "3", "--effort", "2")
+	id := addTask(t, "a draft", "--lane", "ready", "--value", "3", "--effort", "2")
 
 	out, code := run(t, "--json", "revisit")
 	if code != 0 {
@@ -260,6 +246,6 @@ func TestCLIRevisitNoRepoReason(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("expected the no_repo reason, got %+v", rows[0].Revisit)
+		t.Errorf("expected the no-repo reason, got %+v", rows[0].Revisit)
 	}
 }

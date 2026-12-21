@@ -10,7 +10,7 @@ import (
 
 // Every Example line of every command parses against the tree it documents:
 // the command resolves, its flags parse, its arity holds, every id in it has
-// the board's real shape (prefix + 5 chars — a 4-char box id resolves only as
+// the board's real shape (prefix + 5 chars — a 4-char epic id resolves only as
 // a prefix), and no example carries a literal `\n`. The lines are shell: a
 // `# comment` tail is dropped, `&&`/`|` split them, redirections are skipped.
 func TestEveryExampleParses(t *testing.T) {
@@ -134,10 +134,10 @@ func TestHelpWordingDrifts(t *testing.T) {
 	}{
 		{[]string{"stats", "--help"}, nil, []string{"closed −", "budget"}},
 		{[]string{"ls", "--help"}, []string{"descendant-of:/ancestor-of:"}, nil},
-		{[]string{"epic", "--help"}, []string{"deactivate", "reopen", "dep", "rm"}, nil},
+		{[]string{"epic", "--help"}, []string{"deactivate", "reopen", "rm"}, nil},
 		{[]string{"move", "--help"}, []string{"leaving it (a reopen) clears it"}, nil},
 		{[]string{"next", "--help"}, []string{"REPLACES which lanes qualify"}, []string{"widens"}},
-		{[]string{"doctor", "--help"}, []string{"session-registry-unreadable"}, nil},
+		{[]string{"doctor", "--help"}, []string{"schema-outdated -> `furrow upgrade`"}, nil},
 		{[]string{"brief", "--help"}, []string{"brief never touches git"}, []string{"sync → next"}},
 		{[]string{"edit", "--help"}, []string{"--body-file plan.md"}, []string{`\n`}},
 		{[]string{"rm", "--help"}, []string{"exit 2 while referenced"}, nil},

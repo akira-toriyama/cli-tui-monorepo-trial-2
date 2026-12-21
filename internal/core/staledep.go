@@ -15,7 +15,7 @@ import (
 // went back to. It assumes nothing about what a dep stands for on the board:
 // any edge counts, and the remedy is the same for all of them.
 //
-// It is the lint twin of the `dep_done` revisit signal, but time-gated so it
+// It is the lint twin of the `dep-done` revisit signal, but time-gated so it
 // stays quiet: a task that WAS updated after its dep closed does not warn, and
 // any furrow write to the task clears the warning. A warn, never an error — a
 // task not yet re-read is advisory, not a broken invariant.
@@ -30,15 +30,43 @@ import (
 // deps separately). Findings are one per (task, stale dep), matching Validate's
 // per-dep style, in a deterministic order (by task id, then message).
 func StaleDepProblems(idx *Index, skip, doneIDs map[string]bool) []Problem {
+	gaps := StaleDeps(idx, skip, doneIDs)
+	var out []Problem
+	for i := range idx.Tasks {
+		t := &idx.Tasks[i]
+		for _, d := range gaps[t.ID] {
+			out = append(out, Problem{SevWarn, "reconcile-gap", t.ID, fmt.Sprintf(
+				"dep %s closed after this task's last update — re-read this task against it, then say what changed (`furrow note %s <text>`), record that nothing did (`furrow reconcile %s`), or close it (`furrow done %s`)",
+				d.ID, t.ID, t.ID, t.ID)})
+		}
+	}
+	sortProblems(out)
+	return out
+}
+
+// StaleDep is one dependency that closed after the task waiting on it was last
+// written to: its id and the time it closed.
+type StaleDep struct {
+	ID     string
+	Closed time.Time
+}
+
+// StaleDeps is the reconcile gap of every task that has one, keyed by task id:
+// the deps StaleDepProblems warns about, in the task's Deps order. It is the
+// ONE reading of the rule — lint's warning and `furrow reconcile`, the write
+// that answers it, both take it from here, so the command cannot record a gap
+// lint would not have reported, nor refuse one it did. A task with no gap has
+// no entry.
+func StaleDeps(idx *Index, skip, doneIDs map[string]bool) map[string][]StaleDep {
 	closedOf := make(map[string]*time.Time, len(idx.Tasks))
 	for i := range idx.Tasks {
 		closedOf[idx.Tasks[i].ID] = idx.Tasks[i].Closed
 	}
 
-	var out []Problem
+	out := map[string][]StaleDep{}
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if skip[t.Status] {
+		if skip[t.Lane] {
 			continue
 		}
 		for _, dep := range t.Deps {
@@ -50,12 +78,9 @@ func StaleDepProblems(idx *Index, skip, doneIDs map[string]bool) []Problem {
 				continue // no Closed stamp -> no gap to measure
 			}
 			if closed.After(t.Updated) {
-				out = append(out, Problem{SevWarn, "reconcile-gap", t.ID, fmt.Sprintf(
-					"dep %s closed after this task's last update — re-read this task against it, then say what changed (`furrow note %s <text>` clears this) or close it (`furrow done %s`)",
-					dep, t.ID, t.ID)})
+				out[t.ID] = append(out[t.ID], StaleDep{ID: dep, Closed: *closed})
 			}
 		}
 	}
-	sortProblems(out)
 	return out
 }

@@ -119,6 +119,8 @@ func idsOf[T any](xs []T) []string {
 			out[i] = v.ID
 		case ListItem:
 			out[i] = v.Task.ID
+		case DelegatedItem:
+			out[i] = v.Task.ID
 		case ShowItem:
 			out[i] = v.Task.ID
 		case TreeGroup:
@@ -186,4 +188,11 @@ func byID(ps []core.Problem) map[string]core.Problem {
 		out[p.ID] = p
 	}
 	return out
+}
+
+// edit is Set for a test that wants the saved task alone, not the respace or
+// the series report a set can also return.
+func edit(a *App, id string, o SetOpts) (*core.Task, error) {
+	t, _, _, err := a.Set(id, o)
+	return t, err
 }

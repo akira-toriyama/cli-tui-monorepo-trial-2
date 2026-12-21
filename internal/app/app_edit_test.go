@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akira-toriyama/furrow/v10/internal/config"
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
 
@@ -15,13 +14,13 @@ import (
 // like Move (unknown → candidates).
 func TestSetCombinedEdit(t *testing.T) {
 	a := newApp()
-	tk, _ := a.Add("triage me", AddOpts{Status: "inbox"})
+	tk, _ := a.Add("triage me", AddOpts{Lane: "inbox"})
 
-	got, _, _, err := a.Set(tk.ID, SetOpts{Status: ptr("ready"), Value: ptr(4), Effort: ptr(2), AddLabels: []string{"bug"}})
+	got, _, _, err := a.Set(tk.ID, SetOpts{Lane: ptr("ready"), Value: ptr(4), Effort: ptr(2), AddLabels: []string{"bug"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "ready" || got.Value == nil || *got.Value != 4 || got.Effort == nil || *got.Effort != 2 || !slices.Contains(got.Labels, "bug") {
+	if got.Lane != "ready" || got.Value == nil || *got.Value != 4 || got.Effort == nil || *got.Effort != 2 || !slices.Contains(got.Labels, "bug") {
 		t.Fatalf("set should apply every edit at once: %+v", got)
 	}
 
@@ -36,7 +35,7 @@ func TestSetCombinedEdit(t *testing.T) {
 	if _, _, _, err := a.Set(tk.ID, SetOpts{}); core.ExitCode(err) != int(core.CodeValidation) {
 		t.Errorf("empty set should be a validation error, got %v", err)
 	}
-	if _, _, _, err := a.Set(tk.ID, SetOpts{Status: ptr("ghost")}); !hasLaneCandidates(a, err) {
+	if _, _, _, err := a.Set(tk.ID, SetOpts{Lane: ptr("ghost")}); !hasLaneCandidates(a, err) {
 		t.Errorf("set to an unknown lane should carry lane candidates, got %v", err)
 	}
 }
@@ -128,42 +127,6 @@ func TestCheckTogglesChecklist(t *testing.T) {
 	}
 }
 
-func TestLabelsRequiredEnforced(t *testing.T) {
-	a, _ := newAppWith(withCfg(func(c *config.Config) { c.LabelsRequired = true }))
-
-	// add without a label -> validation error.
-	if _, err := a.Add("no label", AddOpts{Status: "ready"}); core.ExitCode(err) != int(core.CodeValidation) {
-		t.Errorf("add without a label should be a validation error when required, got %v", err)
-	}
-	// add with a label -> ok.
-	if _, err := a.Add("with label", AddOpts{Status: "ready", Labels: []string{"furrow"}}); err != nil {
-		t.Errorf("add with a label should succeed, got %v", err)
-	}
-
-	// lint flags a label-less task (injected directly, with a body so the only
-	// problem is the missing label).
-	idx, _ := a.Store.Load()
-	idx.Add(core.Task{ID: "t-0099", Title: "ghost", Status: "ready", Body: core.BodyPath("t-0099")})
-	a.Store.Save(idx)
-	a.Store.SaveBody("t-0099", "# ghost\n")
-	ps, _ := a.Lint()
-	var found bool
-	for _, p := range ps {
-		if p.ID == "t-0099" && p.Severity == core.SevError && strings.Contains(p.Msg, "label") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("lint should flag t-0099 as label-less, got %+v", ps)
-	}
-
-	// default config (not required) accepts a label-less add.
-	a2 := newApp()
-	if _, err := a2.Add("fine", AddOpts{Status: "ready"}); err != nil {
-		t.Errorf("label-less add should succeed when not required, got %v", err)
-	}
-}
-
 func TestCheckOutOfRangeIsValidationError(t *testing.T) {
 	a := newApp()
 	tk, _ := a.Add("steps", AddOpts{})
@@ -183,21 +146,21 @@ func TestCheckOutOfRangeIsValidationError(t *testing.T) {
 	}
 }
 
-func TestRelabelAddsRemovesIdempotently(t *testing.T) {
+func TestSetLabelsAddsRemovesIdempotently(t *testing.T) {
 	a := newApp()
 	tk, _ := a.Add("x", AddOpts{Labels: []string{"chord", "shared"}})
 
 	// Add one label, remove another in a single call.
-	got, err := a.Relabel(tk.ID, []string{"sill"}, []string{"chord"})
+	got, err := edit(a, tk.ID, SetOpts{AddLabels: []string{"sill"}, RmLabels: []string{"chord"}})
 	if err != nil {
-		t.Fatalf("Relabel: %v", err)
+		t.Fatalf("set labels: %v", err)
 	}
 	if join := strings.Join(got.Labels, ","); join != "shared,sill" {
 		t.Errorf("labels = %q, want %q", join, "shared,sill")
 	}
 
 	// Adding an existing label is a no-op (no duplicate).
-	got, err = a.Relabel(tk.ID, []string{"sill"}, nil)
+	got, err = edit(a, tk.ID, SetOpts{AddLabels: []string{"sill"}})
 	if err != nil {
 		t.Fatalf("idempotent add: %v", err)
 	}
@@ -206,7 +169,7 @@ func TestRelabelAddsRemovesIdempotently(t *testing.T) {
 	}
 
 	// Removing an absent label is a no-op (not an error).
-	got, err = a.Relabel(tk.ID, nil, []string{"nope"})
+	got, err = edit(a, tk.ID, SetOpts{RmLabels: []string{"nope"}})
 	if err != nil {
 		t.Fatalf("removing an absent label should be a no-op, got %v", err)
 	}
@@ -215,26 +178,26 @@ func TestRelabelAddsRemovesIdempotently(t *testing.T) {
 	}
 
 	// No flags at all is a bad-usage validation error (never a silent no-op).
-	if _, err := a.Relabel(tk.ID, nil, nil); core.ExitCode(err) != int(core.CodeValidation) {
+	if _, err := edit(a, tk.ID, SetOpts{}); core.ExitCode(err) != int(core.CodeValidation) {
 		t.Errorf("relabel with no add/remove should be a validation error, got %v", err)
 	}
 
 	// Unknown id is NotFound.
-	if _, err := a.Relabel("t-9999", []string{"x"}, nil); core.ExitCode(err) != int(core.CodeNotFound) {
+	if _, err := edit(a, "t-9999", SetOpts{AddLabels: []string{"x"}}); core.ExitCode(err) != int(core.CodeNotFound) {
 		t.Errorf("relabel on unknown id should be NotFound, got %v", err)
 	}
 }
 
-func TestRerefAddsRemovesIdempotentlyKeepingOrder(t *testing.T) {
+func TestSetRefsAddsRemovesIdempotentlyKeepingOrder(t *testing.T) {
 	a := newApp()
 	tk, _ := a.Add("x", AddOpts{Refs: []string{"docs/a.md:10", "https://example.com/b"}})
 
 	// Add one ref, remove another in a single call. Refs are a user-ordered
 	// SEQUENCE (the marshaller does not sort them, unlike labels): survivors
 	// keep their order and adds append at the end.
-	got, err := a.Reref(tk.ID, []string{"internal/cli/root.go:42"}, []string{"docs/a.md:10"})
+	got, err := edit(a, tk.ID, SetOpts{AddRefs: []string{"internal/cli/root.go:42"}, RmRefs: []string{"docs/a.md:10"}})
 	if err != nil {
-		t.Fatalf("Reref: %v", err)
+		t.Fatalf("set refs: %v", err)
 	}
 	want := "https://example.com/b,internal/cli/root.go:42"
 	if join := strings.Join(got.Refs, ","); join != want {
@@ -242,7 +205,7 @@ func TestRerefAddsRemovesIdempotentlyKeepingOrder(t *testing.T) {
 	}
 
 	// Adding an existing ref is a no-op (no duplicate, order unchanged).
-	got, err = a.Reref(tk.ID, []string{"https://example.com/b"}, nil)
+	got, err = edit(a, tk.ID, SetOpts{AddRefs: []string{"https://example.com/b"}})
 	if err != nil {
 		t.Fatalf("idempotent add: %v", err)
 	}
@@ -251,7 +214,7 @@ func TestRerefAddsRemovesIdempotentlyKeepingOrder(t *testing.T) {
 	}
 
 	// Removing an absent ref is a no-op (not an error).
-	got, err = a.Reref(tk.ID, nil, []string{"nope.md:1"})
+	got, err = edit(a, tk.ID, SetOpts{RmRefs: []string{"nope.md:1"}})
 	if err != nil {
 		t.Fatalf("removing an absent ref should be a no-op, got %v", err)
 	}
@@ -260,35 +223,13 @@ func TestRerefAddsRemovesIdempotentlyKeepingOrder(t *testing.T) {
 	}
 
 	// No flags at all is a bad-usage validation error (never a silent no-op).
-	if _, err := a.Reref(tk.ID, nil, nil); core.ExitCode(err) != int(core.CodeValidation) {
+	if _, err := edit(a, tk.ID, SetOpts{}); core.ExitCode(err) != int(core.CodeValidation) {
 		t.Errorf("reref with no add/rm should be a validation error, got %v", err)
 	}
 
 	// Unknown id is NotFound.
-	if _, err := a.Reref("t-9999", []string{"x.md:1"}, nil); core.ExitCode(err) != int(core.CodeNotFound) {
+	if _, err := edit(a, "t-9999", SetOpts{AddRefs: []string{"x.md:1"}}); core.ExitCode(err) != int(core.CodeNotFound) {
 		t.Errorf("reref on unknown id should be NotFound, got %v", err)
-	}
-}
-
-func TestRelabelRespectsLabelsRequired(t *testing.T) {
-	a, _ := newAppWith(withCfg(func(c *config.Config) { c.LabelsRequired = true }))
-	tk, err := a.Add("x", AddOpts{Labels: []string{"only"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Removing the last label is rejected when labels are required.
-	if _, err := a.Relabel(tk.ID, nil, []string{"only"}); core.ExitCode(err) != int(core.CodeValidation) {
-		t.Errorf("removing the last required label should be a validation error, got %v", err)
-	}
-
-	// Swapping (add a new one while removing the old) is fine: the result is non-empty.
-	got, err := a.Relabel(tk.ID, []string{"new"}, []string{"only"})
-	if err != nil {
-		t.Fatalf("swap relabel: %v", err)
-	}
-	if join := strings.Join(got.Labels, ","); join != "new" {
-		t.Errorf("labels = %q, want %q", join, "new")
 	}
 }
 
@@ -299,42 +240,42 @@ func TestSetValueAndEffort(t *testing.T) {
 		t.Fatalf("a fresh task must have unset value/effort: %+v", tk)
 	}
 
-	got, err := a.SetValue(tk.ID, ptr(4))
+	got, err := edit(a, tk.ID, SetOpts{Value: ptr(4)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Value == nil || *got.Value != 4 || got.Effort != nil {
-		t.Errorf("after SetValue(4): value=%v effort=%v", got.Value, got.Effort)
+		t.Errorf("after Value 4: value=%v effort=%v", got.Value, got.Effort)
 	}
 
-	got, err = a.SetEffort(tk.ID, ptr(2))
+	got, err = edit(a, tk.ID, SetOpts{Effort: ptr(2)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Value == nil || *got.Value != 4 || got.Effort == nil || *got.Effort != 2 {
-		t.Errorf("after SetEffort(2): value=%v effort=%v", got.Value, got.Effort)
+		t.Errorf("after Effort 2: value=%v effort=%v", got.Value, got.Effort)
 	}
 	if roi := got.ROI(); roi != 2 {
 		t.Errorf("ROI = %v, want 2", roi)
 	}
 
 	// nil clears the estimate (back to unset — intake friction stays zero).
-	got, err = a.SetValue(tk.ID, nil)
+	got, err = edit(a, tk.ID, SetOpts{ClearValue: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Value != nil {
-		t.Errorf("SetValue(nil) should clear value, got %v", got.Value)
+		t.Errorf("ClearValue should clear value, got %v", got.Value)
 	}
 }
 
-func TestRetitle(t *testing.T) {
+func TestSetTitle(t *testing.T) {
 	a := newApp()
 	tk, _ := a.Add("old title", AddOpts{}) // body seeded "# old title\n"
 
 	// The shard title updates and the body's heading is kept in step; a stray
 	// title is trimmed (core.NormalizeTitle).
-	got, err := a.Retitle(tk.ID, "  new title  ")
+	got, err := edit(a, tk.ID, SetOpts{Title: ptr("  new title  ")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +290,7 @@ func TestRetitle(t *testing.T) {
 	if err := a.Store.SaveBody(tk.ID, "no heading here\n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Retitle(tk.ID, "second title"); err != nil {
+	if _, err := edit(a, tk.ID, SetOpts{Title: ptr("second title")}); err != nil {
 		t.Fatal(err)
 	}
 	got2, _, err := a.Get(tk.ID)
@@ -364,7 +305,7 @@ func TestRetitle(t *testing.T) {
 	}
 
 	// An empty title is a validation error.
-	if _, err := a.Retitle(tk.ID, "   "); err == nil {
+	if _, err := edit(a, tk.ID, SetOpts{Title: ptr("   ")}); err == nil {
 		t.Error("empty title should be a validation error")
 	}
 }
@@ -374,7 +315,7 @@ func TestRetitle(t *testing.T) {
 // `updated`, like every other body write (t-wdm8: it used to leave the clock
 // alone because the shard's bytes never moved). The same call with the heading
 // already in step is the no-op it always was.
-func TestRetitleStampsUpdatedWhenOnlyTheHeadingMoves(t *testing.T) {
+func TestSetTitleStampsUpdatedWhenOnlyTheHeadingMoves(t *testing.T) {
 	a := newApp()
 	clk := a.Clock.(*fixedClock)
 	tk, _ := a.Add("same", AddOpts{})
@@ -382,7 +323,7 @@ func TestRetitleStampsUpdatedWhenOnlyTheHeadingMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.t = clk.t.Add(time.Hour)
-	got, err := a.Retitle(tk.ID, "same")
+	got, err := edit(a, tk.ID, SetOpts{Title: ptr("same")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +335,7 @@ func TestRetitleStampsUpdatedWhenOnlyTheHeadingMoves(t *testing.T) {
 	}
 
 	clk.t = clk.t.Add(time.Hour)
-	again, err := a.Retitle(tk.ID, "same")
+	again, err := edit(a, tk.ID, SetOpts{Title: ptr("same")})
 	if err != nil {
 		t.Fatal(err)
 	}

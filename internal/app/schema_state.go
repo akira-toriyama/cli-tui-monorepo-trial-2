@@ -13,7 +13,7 @@ import (
 //
 // Everything that REPORTS the board's schema state has to say so about the whole
 // board, not just the hot half. `furrow board`'s `writable` is the key the
-// sync-task-status.yml pre-flight branches on, so a board that reports writable
+// sync-task-lane.yml pre-flight branches on, so a board that reports writable
 // while its archive store is behind sends CI on its way toward a write that will
 // be refused. This file is the one place that folds the stores together, so the
 // answer cannot diverge between the commands that report it.
@@ -59,8 +59,8 @@ func (a *App) boardStores() []storeVersion {
 // board and the binary disagree, and CI reads it precisely then.
 // Writable is the hot store's write gate as a read: nil when this binary may
 // write the board, else the schema-upgrade-required / schema-too-new error a
-// write would fail with. The CLI's read-only disclosure asks here so it never
-// touches the store port itself.
+// write would fail with — for a caller that must know before it starts
+// whether a write can land (sync's shard merge).
 func (a *App) Writable() error { return a.Store.Writable() }
 
 func (a *App) schemaState() (version int, state string, writable bool) {

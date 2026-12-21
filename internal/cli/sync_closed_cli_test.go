@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -120,6 +121,46 @@ func (c *closeBoards) checkout(ids ...string) string {
 		cmd += " " + closedShard(id)
 	}
 	return cmd
+}
+
+// showUpstream is the command the field-wise sentence prints for id's shard:
+// the real toplevel and path, where it printed `<board>` and `<path>`.
+func (c *closeBoards) showUpstream(id string) string {
+	c.t.Helper()
+	top := strings.TrimSpace(gittest.RunGit(c.t, c.git, c.b, "rev-parse", "--show-toplevel"))
+	return "`git -C " + app.ShellQuote(top) + " show @{u}:" + closedShard(id) + "`"
+}
+
+// bothSides renders id's disputed fields as the stop prints them: each with
+// the value upstream's shard carries and the value b's carries, read off the
+// two shards.
+func (c *closeBoards) bothSides(id string, fields []string) string {
+	c.t.Helper()
+	read := func(data string) map[string]json.RawMessage {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(data), &m); err != nil {
+			c.t.Fatalf("shard of %s: %v", id, err)
+		}
+		return m
+	}
+	show := func(m map[string]json.RawMessage, f string) string {
+		v, ok := m[f]
+		if !ok {
+			return "unset"
+		}
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, v); err != nil {
+			c.t.Fatal(err)
+		}
+		return buf.String()
+	}
+	upstream := read(gittest.RunGit(c.t, c.git, c.b, "show", "@{u}:"+closedShard(id)))
+	local := read(gittest.RunGit(c.t, c.git, c.b, "show", "HEAD:"+closedShard(id)))
+	parts := make([]string, len(fields))
+	for i, f := range fields {
+		parts[i] = f + " (upstream " + show(upstream, f) + ", yours " + show(local, f) + ")"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // tasks reads a clone's hot tasks straight off disk, by id.
@@ -292,13 +333,13 @@ func TestSyncClosedConflictBesideOtherDisputedFields(t *testing.T) {
 	c.on(c.b)
 	mustRun(t, "sync")
 	c.on(c.a)
-	mustRun(t, "retitle", other, "other upstream")
-	mustRun(t, "retitle", id, "plants upstream")
+	mustRun(t, "set", other, "--title", "other upstream")
+	mustRun(t, "set", id, "--title", "plants upstream")
 	mustRun(t, "done", id)
 	mustRun(t, "sync")
 	c.on(c.b)
-	mustRun(t, "retitle", other, "other mine")
-	mustRun(t, "retitle", id, "plants mine")
+	mustRun(t, "set", other, "--title", "other mine")
+	mustRun(t, "set", id, "--title", "plants mine")
 	mustRun(t, "done", id)
 
 	fe := c.conflict(id)
@@ -315,8 +356,8 @@ func TestSyncClosedConflictBesideOtherDisputedFields(t *testing.T) {
 	}
 
 	c.on(c.b)
-	mustRun(t, "retitle", other, "other upstream")
-	c.follow(fe.Msg, c.checkout(id), "furrow sync")
+	mustRun(t, "set", other, "--title", "other upstream")
+	c.follow(fe.Msg, strings.Trim(c.showUpstream(other), "`"), c.checkout(id), "furrow sync")
 	c.wantSettled(nil)
 	tasks := c.tasks(c.b)
 	if got := tasks[other].Title; got != "other upstream" {
@@ -384,7 +425,7 @@ func TestSyncClosedConflictNamesTheFieldsTheCheckoutTakesBack(t *testing.T) {
 			theirs := mintedBy(t, "done", id)[0]
 			mustRun(t, "sync")
 			c.on(c.b)
-			mustRun(t, "retitle", id, "water the ferns")
+			mustRun(t, "set", id, "--title", "water the ferns")
 			mustRun(t, "set", id, "--value", "5")
 			mine := mintedBy(t, "done", id)[0]
 
@@ -436,16 +477,18 @@ func TestSyncClosedConflictRestoresAnArchivedOccurrenceBeforeRemovingIt(t *testi
 // away the rule, or the reopen), so they keep the message they had, byte for
 // byte, and carry no details.occurrences.
 func TestSyncClosedConflictOutsideADoubleCloseKeepsItsMessage(t *testing.T) {
-	want := func(t *testing.T, fe *core.Error, id string) {
+	want := func(t *testing.T, c *closeBoards, id string) {
 		t.Helper()
+		fe := c.conflict(id)
 		details, _ := fe.Details.(map[string]any)
 		fields, _ := details["fields"].(map[string][]string)
 		msg := "pull --rebase hit conflicts that no field-wise merge resolves (" + closedShard(id) + ": " +
-			strings.Join(fields[closedShard(id)], ", ") + "); the rebase was aborted and the board restored " +
+			c.bothSides(id, fields[closedShard(id)]) + "); the rebase was aborted and the board restored " +
 			"(your local sync commit is intact). Decide those fields: to take the other side's value, set it with " +
-			"a furrow command on this checkout (`git -C <board> show @{u}:<path>` shows it) and re-run furrow sync " +
-			"— the merge then keeps your other fields; to keep yours, the other side has to take it. Shards that " +
-			"differ in other fields merge on their own"
+			"a furrow command on this checkout (" + c.showUpstream(id) +
+			" prints it) and re-run furrow sync — the merge then keeps your other fields; to keep yours, take " +
+			"theirs that way, then set yours again and sync once more. Shards that differ in other fields merge " +
+			"on their own"
 		if fe.Msg != msg {
 			t.Errorf("message changed:\n got %s\nwant %s", fe.Msg, msg)
 		}
@@ -466,7 +509,7 @@ func TestSyncClosedConflictOutsideADoubleCloseKeepsItsMessage(t *testing.T) {
 		mustRun(t, "sync")
 		c.on(c.b)
 		mustRun(t, "set", id, "--repeat", "daily")
-		want(t, c.conflict(id), id)
+		want(t, c, id)
 	})
 
 	t.Run("upstream closed it again, this checkout reopened it", func(t *testing.T) {
@@ -484,6 +527,6 @@ func TestSyncClosedConflictOutsideADoubleCloseKeepsItsMessage(t *testing.T) {
 		mustRun(t, "sync")
 		c.on(c.b)
 		mustRun(t, "move", id, "inbox")
-		want(t, c.conflict(id), id)
+		want(t, c, id)
 	})
 }

@@ -4,14 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/akira-toriyama/furrow/v10/internal/testutil"
 )
 
-// `add` inside a scoped board unions the derived repo into the task's repos —
-// the repos mirror of the old label union.
+// `add` inside a scoped board files the task under the derived repo.
 func TestGlobal_AddUnionsDerivedRepo(t *testing.T) {
 	scope, _ := globalLayout(t, "auto")
 	repo := mkGitRepo(t, filepath.Join(scope, "repoX"))
@@ -49,9 +47,10 @@ func TestGlobal_AddDraftSuppressesBoardRepo(t *testing.T) {
 	}
 }
 
-// An explicit -r adds to the board repo rather than replacing it (the old
-// explicit-label union semantics, mirrored).
-func TestGlobal_AddExplicitRepoUnionsWithBoardRepo(t *testing.T) {
+// An explicit -r is where the task belongs, all of it: the board repo is not
+// added. A task filed here for another repo is delegated here instead — the
+// board repo is its assignee repo — so it is still in this checkout's next.
+func TestGlobal_AddExplicitRepoDelegatesToBoardRepo(t *testing.T) {
 	scope, _ := globalLayout(t, "auto")
 	repo := mkGitRepo(t, filepath.Join(scope, "repoX"))
 	a, err := Open(repo)
@@ -62,8 +61,28 @@ func TestGlobal_AddExplicitRepoUnionsWithBoardRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if !slices.Contains(task.Repos, "other/repo") || !slices.Contains(task.Repos, "me/repoX") {
-		t.Errorf("repos = %v, want both other/repo and me/repoX", task.Repos)
+	if !slices.Equal(task.Repos, []string{"other/repo"}) || task.AssigneeRepo != "me/repoX" {
+		t.Errorf("repos = %v, assignee repo = %q; want [other/repo] worked by me/repoX", task.Repos, task.AssigneeRepo)
+	}
+	next, err := a.Next(QueryOpts{ScopeRepo: "me/repoX"})
+	if err != nil || len(next) != 0 {
+		t.Fatalf("an inbox task is not actionable yet: %v, %v", next, err)
+	}
+	if _, err := a.Move(task.ID, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	if next, err = a.Next(QueryOpts{ScopeRepo: "me/repoX"}); err != nil || len(next) != 1 || next[0].ID != task.ID {
+		t.Errorf("a task filed here must be in this checkout's next, got %v (%v)", next, err)
+	}
+
+	// Naming the board repo among the -r values is plain membership: it
+	// belongs here too, and nobody is delegated anything.
+	both, err := a.Add("y", AddOpts{Repos: []string{"other/repo", "me/repoX"}})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if !slices.Equal(both.Repos, []string{"me/repoX", "other/repo"}) || both.AssigneeRepo != "" {
+		t.Errorf("repos = %v, assignee repo = %q; want both repos and no assignee", both.Repos, both.AssigneeRepo)
 	}
 }
 
@@ -85,7 +104,7 @@ func TestGlobal_AddShortNameResolvesAgainstDerivedRepo(t *testing.T) {
 	}
 }
 
-// AddMany (add --stdin) unions the board repo per spec, and Draft suppresses it.
+// AddMany (add --stdin) files each spec under the board repo, and Draft suppresses it.
 func TestGlobal_AddManyUnionsBoardRepo(t *testing.T) {
 	scope, _ := globalLayout(t, "auto")
 	repo := mkGitRepo(t, filepath.Join(scope, "repoX"))
@@ -105,87 +124,6 @@ func TestGlobal_AddManyUnionsBoardRepo(t *testing.T) {
 	}
 	if len(created[1].Repos) != 0 {
 		t.Errorf("y repos = %v, want [] (Draft suppresses the union)", created[1].Repos)
-	}
-}
-
-// A board's literal `label` is a pure add-time tag: unioned into labels (and it
-// satisfies [labels].required), while the repo scope stays a repos concern.
-func TestGlobal_LiteralLabelUnionsOnAdd(t *testing.T) {
-	t.Setenv(EnvDir, "")
-	t.Setenv(EnvBoard, "")
-	root := t.TempDir()
-	scope := filepath.Join(root, "org")
-	board := mustInitBoard(t, filepath.Join(scope, "projects"))
-	testutil.UserConfig(t, testutil.BoardEntry(board, "auto", scope)+"label = \"tracked\"\n")
-	repo := mkGitRepo(t, filepath.Join(scope, "repoX"))
-	a, err := Open(repo)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if a.DefaultLabel != "tracked" {
-		t.Fatalf("DefaultLabel = %q, want tracked", a.DefaultLabel)
-	}
-	task, err := a.Add("x", AddOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(task.Labels, "tracked") {
-		t.Errorf("labels = %v, want tracked", task.Labels)
-	}
-	if !slices.Contains(task.Repos, "me/repoX") {
-		t.Errorf("repos = %v, want me/repoX (label and repo are orthogonal)", task.Repos)
-	}
-}
-
-// The retired label="auto" mode is a tombstone: the board still activates, no
-// label is injected, and the warning lands on ScopeWarnings (stderr).
-func TestGlobal_LabelAutoTombstoneWarnsOnOpen(t *testing.T) {
-	t.Setenv(EnvDir, "")
-	t.Setenv(EnvBoard, "")
-	root := t.TempDir()
-	scope := filepath.Join(root, "org")
-	board := mustInitBoard(t, filepath.Join(scope, "projects"))
-	testutil.UserConfig(t, testutil.BoardEntry(board, "auto", scope)+"label = \"auto\"\n")
-	repo := mkGitRepo(t, filepath.Join(scope, "repoX"))
-	a, err := Open(repo)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if a.DefaultLabel != "" {
-		t.Errorf("DefaultLabel = %q, want empty (\"auto\" is reserved, not a literal)", a.DefaultLabel)
-	}
-	found := false
-	for _, w := range a.ScopeWarnings {
-		if strings.Contains(w, `repo="auto"`) {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("ScopeWarnings = %v, want the label=\"auto\" tombstone", a.ScopeWarnings)
-	}
-	task, err := a.Add("x", AddOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(task.Labels) != 0 || !slices.Contains(task.Repos, "me/repoX") {
-		t.Errorf("labels=%v repos=%v, want no labels + me/repoX", task.Labels, task.Repos)
-	}
-}
-
-// [labels].required is a LABEL rule: the board-derived repo does not satisfy it
-// (the label demotion is orthogonal to repos), so a bare add still fails.
-func TestGlobal_RequiredNotSatisfiedByRepoScope(t *testing.T) {
-	scope, board := globalLayout(t, "auto")
-	if err := os.WriteFile(filepath.Join(board, "config.toml"), []byte("[labels]\nrequired = true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	repo := mkGitRepo(t, filepath.Join(scope, "repoX"))
-	a, err := Open(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Add("x", AddOpts{}); err == nil {
-		t.Fatal("expected a required-label error (a repo is not a label), got nil")
 	}
 }
 
@@ -288,33 +226,5 @@ func TestGlobal_GitFileDanglingGitdirWarns(t *testing.T) {
 	}
 	if len(a.ScopeWarnings) == 0 {
 		t.Error("want a derivation warning, got none")
-	}
-}
-
-// The board's literal label satisfies [labels].required — the union happens
-// before the check (the positive twin of the "a repo does NOT satisfy it"
-// case), so a required-labels board stays zero-friction under a literal tag.
-func TestGlobal_LiteralLabelSatisfiesRequired(t *testing.T) {
-	t.Setenv(EnvDir, "")
-	t.Setenv(EnvBoard, "")
-	root := t.TempDir()
-	scope := filepath.Join(root, "org")
-	board := mustInitBoard(t, filepath.Join(scope, "projects"))
-	cfgPath := filepath.Join(board, "config.toml")
-	cfg, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, []byte(strings.Replace(string(cfg), "# required = false", "required = true", 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	testutil.UserConfig(t, testutil.BoardEntry(board, "auto", scope)+"label = \"tracked\"\n")
-
-	a, err := Open(mkGitRepo(t, filepath.Join(scope, "repoY")))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if _, err := a.Add("x", AddOpts{}); err != nil {
-		t.Fatalf("the literal board label must satisfy [labels].required: %v", err)
 	}
 }

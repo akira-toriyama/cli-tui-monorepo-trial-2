@@ -1,12 +1,15 @@
 package app
 
-import "path/filepath"
+import (
+	"fmt"
+	"path/filepath"
+)
 
 // ShadowedDraftWarning explains a bare `add` that just DRAFTED because it ran
 // from inside a configured board's own tree: there, plain local discovery
 // (source=local) wins over the `[[board]]` entry and carries none of its repo
 // scope, so the task lands with `repos: []` and no error — the operator finds
-// out at `ls --drafts`, sessions later. `furrow doctor` already detects the
+// out at `ls -q is:draft --all-repos`, sessions later. `furrow doctor` already detects the
 // layout (code `scope-shadowed`); this is the same finding raised at the
 // moment it actually bites. Returns "" whenever the situation does not apply.
 //
@@ -58,4 +61,61 @@ func (a *App) ShadowedDraftWarning(cwd string) string {
 		}
 	}
 	return ""
+}
+
+// UnscopedDraftNote words the stderr line for an `add` that drafted n tasks
+// WITHOUT --draft on a board no scope declaration reaches: a repo-local board
+// (or FURROW_DIR) whose config.toml sets no usable default_repo. It returns ""
+// when a scope was declared — a failed "auto" has already said on this run
+// that new tasks are drafts, and `repo = ""` is the operator's own --draft.
+//
+// Before t-368k this path said nothing: the add printed `added <id>`, the
+// task carried no repos line, and the first sign was `drafts: N` in `brief` —
+// or, once a default_repo arrived, the draft leaving `ls` — while the same
+// draft made through a central board's failed "auto" was announced.
+func (a *App) UnscopedDraftNote(n int) string {
+	if a.ScopeDeclared || n == 0 {
+		return ""
+	}
+	what := "added as a draft"
+	if n > 1 {
+		what = fmt.Sprintf("%d tasks added as drafts", n)
+	}
+	// -r comes first and the config key carries its condition: a clone of a
+	// board that backs many repos opens as a repo-local board too (a cloud
+	// session's checkout of the central board), and there a default_repo
+	// would file every repo's tasks under one.
+	return what + " (no repo attached): this board sets no default_repo — pass -r <owner/repo>, or where every task on this board belongs to one repo, `furrow config set default_repo <owner/repo>` makes it the default for every add"
+}
+
+// HiddenBoard returns the configured central board that this App's
+// repo-local board hides from cwd ("" = none): discovery found a local
+// .furrow first (nearest wins), and with it gone, a `[[board]]` scope — or
+// FURROW_BOARD's — would have resolved cwd to that other store. A writing
+// command says so every time (t-n2sj): the layout is either a deliberate
+// opt-out or a leftover from before the central board was configured, the
+// write is exit 0 either way, and in the second case it lands on a board
+// nobody reads. `furrow doctor` reports the same layout as scope-shadowed.
+//
+// The board's own checkout is not this case — the store is the same one, and
+// only its repo scope is lost (ShadowedDraftWarning) — and neither is a
+// worktree copy, whose writes are refused outright. Best-effort like its
+// sibling: a user config that cannot be read hides nothing it can name.
+func (a *App) HiddenBoard(cwd string) string {
+	if a.Source != SourceLocal || a.CopyOf != "" {
+		return ""
+	}
+	boards, cfgDir, _, err := loadGlobalBoards()
+	if err != nil || len(boards) == 0 {
+		return ""
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return ""
+	}
+	winner, store, _ := pickBoard(boards, cfgDir, canonicalPath(abs))
+	if winner == nil || canonicalPath(store) == canonicalPath(a.Dir) {
+		return ""
+	}
+	return store
 }

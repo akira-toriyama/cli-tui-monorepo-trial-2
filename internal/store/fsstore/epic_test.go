@@ -28,7 +28,6 @@ func epicNamed(id, title string) *core.Epic {
 		Meta:    map[string]string{"place": "Hokkaido"},
 		Created: now,
 		Updated: now,
-		Body:    "bodies/" + id + ".md",
 	}
 }
 
@@ -55,7 +54,7 @@ func TestSaveAndLoadEpic(t *testing.T) {
 	}
 }
 
-// An absent epic is ok=false, not an error — the same contract LoadRepo has, so
+// An absent epic is ok=false, not an error, so
 // "never declared" is a state the caller branches on rather than an exception.
 func TestLoadEpicAbsentIsNotAnError(t *testing.T) {
 	s, _ := epicStore(t)
@@ -69,7 +68,7 @@ func TestLoadEpicAbsentIsNotAnError(t *testing.T) {
 }
 
 // A board with no epics/ dir yields nil, not an error: a board that has never
-// declared a box is legitimate, and LoadEpics runs on every read.
+// declared an epic is legitimate, and LoadEpics runs on every read.
 func TestLoadEpicsOnBoardWithoutEpicsDir(t *testing.T) {
 	s, _ := epicStore(t)
 	epics, err := s.LoadEpics()
@@ -126,7 +125,7 @@ func TestSaveEpicIsZeroChurn(t *testing.T) {
 	if err := s.Save(&core.Index{Tasks: []core.Task{}}); err != nil {
 		t.Fatal(err)
 	}
-	e := epicNamed("e-k3m9", "box")
+	e := epicNamed("e-k3m9", "epic")
 	if err := s.SaveEpic(e); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +136,7 @@ func TestSaveEpicIsZeroChurn(t *testing.T) {
 	if err := os.Chtimes(path, past, past); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveEpic(epicNamed("e-k3m9", "box")); err != nil {
+	if err := s.SaveEpic(epicNamed("e-k3m9", "epic")); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)
@@ -149,9 +148,10 @@ func TestSaveEpicIsZeroChurn(t *testing.T) {
 	}
 }
 
-// The write gate covers epics. A board declaring an older layout is READABLE but
-// read-only, and that has to include the newest shard kind — a gate with a hole
-// in it would let a stale board be mutated through epics/ instead of tasks/.
+// The gate covers epics, both ways. A board declaring an older layout is
+// refused, and that has to include every shard kind — a gate with a hole in it
+// would let a stale board be mutated, or misread, through epics/ instead of
+// tasks/.
 func TestSaveEpicRefusedOnOutdatedBoard(t *testing.T) {
 	s, root := epicStore(t)
 	if err := s.Save(&core.Index{Tasks: []core.Task{}}); err != nil {
@@ -160,7 +160,7 @@ func TestSaveEpicRefusedOnOutdatedBoard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "meta.json"), []byte("{\n  \"schema_version\": 1\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := s.SaveEpic(epicNamed("e-k3m9", "box"))
+	err := s.SaveEpic(epicNamed("e-k3m9", "epic"))
 	if err == nil {
 		t.Fatal("SaveEpic on an outdated board must be refused")
 	}
@@ -168,9 +168,10 @@ func TestSaveEpicRefusedOnOutdatedBoard(t *testing.T) {
 	if !errors.As(err, &fe) || fe.Kind != core.KindSchemaUpgradeRequired {
 		t.Errorf("SaveEpic error = %v, want id schema-upgrade-required", err)
 	}
-	// And reading still works — read-only means read-ONLY, not unusable.
-	if _, err := s.LoadEpics(); err != nil {
-		t.Errorf("an outdated board must still be readable: %v", err)
+	// And so is reading: this board is below the layout `furrow upgrade`
+	// starts from, and the refusal says so.
+	if _, err := s.LoadEpics(); !errors.As(err, &fe) || fe.Kind != core.KindSchemaTooOld {
+		t.Errorf("LoadEpics on a v1 board = %v, want schema-too-old", err)
 	}
 }
 

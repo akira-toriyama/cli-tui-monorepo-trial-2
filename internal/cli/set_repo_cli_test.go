@@ -8,8 +8,8 @@ import (
 )
 
 // set --add-repo/--rm-repo: the repos-field mirror of the label pair (t-41hg —
-// labels and epic could bulk-edit through set while repos alone needed N
-// `repo <id>` calls). Bulk attach in one write, Rerepo's strict resolution,
+// labels and epic could bulk-edit through set while repos alone needed one
+// call per task). Bulk attach in one write, strict resolution,
 // and removing the last repo leaves a first-class draft.
 func TestSetAddRmRepos(t *testing.T) {
 	initStore(t)
@@ -37,7 +37,7 @@ func TestSetAddRmRepos(t *testing.T) {
 	if _, code := run(t, "set", t1, "--rm-repo", "owner/lib"); code != 0 {
 		t.Fatal("removing the last repo must succeed")
 	}
-	if out, _ := run(t, "ls", "--drafts"); !strings.Contains(out, t1) {
+	if out, _ := run(t, "ls", "-q", "is:draft", "--all-repos"); !strings.Contains(out, t1) {
 		t.Errorf("a task stripped of every repo must list as a draft:\n%s", out)
 	}
 }

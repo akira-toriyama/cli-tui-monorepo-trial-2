@@ -9,12 +9,12 @@ import (
 // TestLintFlagsControlCharTitle: a title that reached the store with an interior
 // control character (a hand-edited shard, or any writer that bypassed
 // NormalizeTitle) is flagged `control-char` (warn) so it is visible and fixable
-// with `furrow retitle`. Every app write path folds, so this test writes the
+// with `furrow set <id> --title`. Every app write path folds, so this test writes the
 // shard directly — the only way such a title can still appear.
 func TestLintFlagsControlCharTitle(t *testing.T) {
 	a := newApp()
 	idx, _ := a.Store.Load()
-	idx.Add(core.Task{ID: "t-ctrl1", Title: "bad\ntitle", Status: "inbox", Priority: 100, Body: core.BodyPath("t-ctrl1")})
+	idx.Add(core.Task{ID: "t-ctrl1", Title: "bad\ntitle", Lane: "inbox", Priority: 100})
 	if err := a.Store.Save(idx); err != nil {
 		t.Fatal(err)
 	}

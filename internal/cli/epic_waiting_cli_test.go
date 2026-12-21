@@ -6,16 +6,16 @@ import (
 	"testing"
 )
 
-// The waiting state reaches every box surface: epic ls / epic show / brief's
+// The waiting state reaches every epic surface: epic ls / epic show / brief's
 // focus line, JSON as `waiting: {until, task}` and the human rows as
 // `⏳ waiting until <due> (<task>)` — and revisit raises no member signal on
-// the box, active as it is.
+// the epic, active as it is.
 func TestCLIEpicWaitingUntil(t *testing.T) {
 	initStore(t)
 	run(t, "epic", "add", "feather sku", "-r", "o/r")
-	done := addTask(t, "ship it", "-s", "ready", "-r", "o/r", "-e", "feather")
+	done := addTask(t, "ship it", "--lane", "ready", "-r", "o/r", "-e", "feather")
 	run(t, "done", done)
-	watch := addTask(t, "confirm zero incidents", "-s", "waiting", "-r", "o/r", "-e", "feather", "--due", "2126-10-01")
+	watch := addTask(t, "confirm zero incidents", "--lane", "waiting", "-r", "o/r", "-e", "feather", "--due", "2126-10-01")
 	if _, code := run(t, "epic", "activate", "feather"); code != 0 {
 		t.Fatal("activate")
 	}
@@ -64,36 +64,36 @@ func TestCLIEpicWaitingUntil(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &b); err != nil {
 		t.Fatalf("parse brief --json: %v\n%s", err, out)
 	}
-	for _, key := range []string{"epic_all_done", "epic_stuck"} {
+	for _, key := range []string{"epic-all-done", "epic-stuck"} {
 		if _, ok := b.Revisit[key]; ok {
-			t.Errorf("a waiting box must not raise %s:\n%s", key, out)
+			t.Errorf("a waiting epic must not raise %s:\n%s", key, out)
 		}
 	}
 }
 
-// stuck's second shape — a box next reads with no open member left and the
+// stuck's second shape — an epic next reads with no open member left and the
 // rest parked outside the done lane — says so in `epic show` and in revisit's
 // detail, instead of "all N members done".
 func TestCLIStuckOnParkedLeftovers(t *testing.T) {
 	initStore(t)
 	box := addEpic(t, "leftovers", "-r", "o/r")
-	mustRun(t, "done", addTask(t, "shipped", "-s", "ready", "-r", "o/r", "-e", box))
-	addTask(t, "shelved", "-s", "icebox", "-r", "o/r", "-e", box)
+	mustRun(t, "done", addTask(t, "shipped", "--lane", "ready", "-r", "o/r", "-e", box))
+	addTask(t, "shelved", "--lane", "icebox", "-r", "o/r", "-e", box)
 
 	// Not read by next: no signal, no flag.
-	if out := mustRun(t, "revisit", "--boxes"); strings.Contains(out, box) {
-		t.Errorf("a box next does not read must raise no signal:\n%s", out)
+	if out := mustRun(t, "revisit", "--epics"); strings.Contains(out, box) {
+		t.Errorf("an epic next does not read must raise no signal:\n%s", out)
 	}
 	if out := mustRun(t, "epic", "show", box, "--no-body"); strings.Contains(out, "⚠ stuck") {
-		t.Errorf("a box next does not read must not be marked stuck:\n%s", out)
+		t.Errorf("an epic next does not read must not be marked stuck:\n%s", out)
 	}
 
 	mustRun(t, "epic", "activate", box)
-	out := mustRun(t, "revisit", "--boxes")
-	if want := "← epic_stuck: no open members, and 1 of 2 parked rather than done"; !strings.Contains(out, want) {
-		t.Errorf("revisit --boxes: want %q in:\n%s", want, out)
+	out := mustRun(t, "revisit", "--epics")
+	if want := "← epic-stuck: no open members, and 1 of 2 parked rather than done"; !strings.Contains(out, want) {
+		t.Errorf("revisit --epics: want %q in:\n%s", want, out)
 	}
-	if strings.Contains(out, "epic_all_done") {
+	if strings.Contains(out, "epic-all-done") {
 		t.Errorf("a member parked outside the done lane is not done:\n%s", out)
 	}
 	out = mustRun(t, "epic", "show", box, "--no-body")

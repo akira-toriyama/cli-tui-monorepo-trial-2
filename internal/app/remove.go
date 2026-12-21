@@ -12,14 +12,13 @@ import (
 
 // `furrow rm` / `furrow epic rm` — withdrawing a filing.
 //
-// Role: delete a task or a box outright, shard AND body AND assets, the way
+// Role: delete a task or an epic outright, shard AND body AND assets, the way
 // the operator used to do it by hand with `git rm` (2026-09-10, t-mc03). The
-// hand procedure had four holes this file closes: it bypassed the session
-// write guard; the reverse references (another task's dep edge, a [[link]]
-// in some body, a box's members) were checked by a human grep, and any that
-// slipped became lint's dep-missing / dangling-link; a plain `furrow sync`
-// would not push a commit furrow did not make; and the procedure lived in
-// one session's memory. Not `archive`: archive RETIRES done work into a
+// hand procedure had three holes this file closes: the reverse references
+// (another task's dep edge, a [[link]] in some body, an epic's members) were
+// checked by a human grep, and any that slipped became lint's dep-missing /
+// dangling-link; a plain `furrow sync` would not push a commit furrow did
+// not make; and the procedure lived in one person's memory. Not `archive`: archive RETIRES done work into a
 // sibling store and is a round trip; rm withdraws a record that should not
 // have been filed, and is not.
 //
@@ -31,8 +30,6 @@ import (
 //     keeps its words), a member is unfiled, an epic dep is dropped. Severing
 //     never advances `updated` — bookkeeping, not progress (tidy's rule).
 //   - The id is never reused: ids are random, nothing recycles a freed one.
-//   - Guarded like every task/epic write, on the targets AND on every entity
-//     Force edits.
 //   - Write order: the index (the removal itself plus the severed edges)
 //     first, then the de-linked bodies, then the targets' bodies and assets.
 //     An interruption after the index write leaves an orphan body or a
@@ -45,19 +42,21 @@ type RemoveOpts struct {
 }
 
 // DepEdge is one dependency edge: From's deps names To (task→task, or with
-// epic ids, box→box).
+// epic ids, epic→epic).
 type DepEdge struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 }
 
-// LinkRef is one live [[To]] link inside bodies/<Body>.md.
+// LinkRef is one live [[To]] link inside bodies/<From>.md. From is an id, as
+// DepEdge's is: `body` is the word for the prose itself (--body, show's
+// `body`), so the id of the body that holds a link does not take it.
 type LinkRef struct {
-	Body string `json:"body"`
+	From string `json:"from"`
 	To   string `json:"to"`
 }
 
-// MemberRef is a task filed under a box.
+// MemberRef is a task filed under an epic.
 type MemberRef struct {
 	Task string `json:"task"`
 	Epic string `json:"epic"`
@@ -72,10 +71,10 @@ type References struct {
 	Members  []MemberRef `json:"members"`   // tasks filed under a target epic
 	EpicDeps []DepEdge   `json:"epic_deps"` // epic dep edges naming a target epic
 	// Followers are the tasks whose due follows a target epic's day (their
-	// `anchor` names it) — a second pointer from task to box, severed like
+	// `anchor` names it) — a second pointer from task to epic, severed like
 	// membership: the pointer is dropped, the due stays where it is.
 	Followers []MemberRef `json:"followers"`
-	// Successors are the boxes declaring a target epic as what opens after
+	// Successors are the epics declaring a target epic as what opens after
 	// them (their `successor` field, v12) — From the declarer, To the target.
 	Successors []DepEdge `json:"successors"`
 }
@@ -99,9 +98,9 @@ func (r References) summary() string {
 		bodies := make([]string, 0, n)
 		seen := map[string]bool{}
 		for _, l := range r.Links {
-			if !seen[l.Body] {
-				seen[l.Body] = true
-				bodies = append(bodies, core.BodyPath(l.Body))
+			if !seen[l.From] {
+				seen[l.From] = true
+				bodies = append(bodies, core.BodyPath(l.From))
 			}
 		}
 		parts = append(parts, fmt.Sprintf("%d [[link]](s) in %s", n, strings.Join(bodies, ", ")))
@@ -155,7 +154,7 @@ type RemoveTasksReport struct {
 type RemoveEpicReport struct {
 	DryRun     bool          `json:"dry_run"`
 	Force      bool          `json:"force"`
-	Epic       *core.Epic    `json:"epic"`
+	Epic       *core.Epic    `json:"-"` // the JSON lists it under `epics`, as `rm` lists `tasks`
 	References References    `json:"references"`
 	Assets     AssetTransfer `json:"assets"`
 }
@@ -228,16 +227,6 @@ func (a *App) RemoveTasks(ids []string, o RemoveOpts) (*RemoveTasksReport, error
 	if err := a.Store.Writable(); err != nil {
 		return nil, err
 	}
-	// The guard runs over everything the write touches before anything lands:
-	// the targets, and under --force the owners of every severed reference.
-	for i := range targets {
-		if err := a.guardTask(&targets[i]); err != nil {
-			return nil, err
-		}
-	}
-	if err := a.guardReferenceOwners(idx, nil, refs); err != nil {
-		return nil, err
-	}
 
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
@@ -266,17 +255,17 @@ func (a *App) RemoveTasks(ids []string, o RemoveOpts) (*RemoveTasksReport, error
 	return rep, nil
 }
 
-// RemoveEpic deletes one box — shard, body, and the assets nothing else still
+// RemoveEpic deletes one epic — shard, body, and the assets nothing else still
 // holds — resolving ref like every
 // epic command (exact id, unique prefix, unique title substring). Its
 // references are its members (the `epic` field of each), the followers of its
-// day (the `anchor` field of each), the boxes whose deps name it, the boxes
+// day (the `follows` field of each), the epics whose deps name it, the epics
 // declaring it as their successor, and the live [[e-id]] links in any body but
 // its own.
 func (a *App) RemoveEpic(ref string, o RemoveOpts) (*RemoveEpicReport, error) {
 	id, err := a.ResolveEpic(ref)
 	if err != nil {
-		return nil, err
+		return nil, a.epicSubjectMiss(ref, err)
 	}
 	e, ok, err := a.Store.LoadEpic(id)
 	if err != nil {
@@ -299,7 +288,7 @@ func (a *App) RemoveEpic(ref string, o RemoveOpts) (*RemoveEpicReport, error) {
 		if idx.Tasks[i].Epic == id {
 			refs.Members = append(refs.Members, MemberRef{Task: idx.Tasks[i].ID, Epic: id})
 		}
-		if idx.Tasks[i].Anchor == id {
+		if idx.Tasks[i].Follows == id {
 			refs.Followers = append(refs.Followers, MemberRef{Task: idx.Tasks[i].ID, Epic: id})
 		}
 	}
@@ -336,19 +325,13 @@ func (a *App) RemoveEpic(ref string, o RemoveOpts) (*RemoveEpicReport, error) {
 	if err := a.Store.Writable(); err != nil {
 		return nil, err
 	}
-	if err := a.guardRepos(id, e.Repos, ""); err != nil {
-		return nil, err
-	}
-	if err := a.guardReferenceOwners(idx, epics, refs); err != nil {
-		return nil, err
-	}
 
 	for i := range idx.Tasks {
 		if idx.Tasks[i].Epic == id {
 			idx.Tasks[i].Epic = ""
 		}
-		if idx.Tasks[i].Anchor == id {
-			idx.Tasks[i].Anchor = ""
+		if idx.Tasks[i].Follows == id {
+			idx.Tasks[i].Follows = ""
 		}
 	}
 	if err := a.saveIndex(idx); err != nil {
@@ -408,7 +391,7 @@ func (a *App) linksInto(targetSet map[string]bool, re *regexp.Regexp) ([]LinkRef
 		}
 		sort.Strings(hits)
 		for _, ref := range hits {
-			out = append(out, LinkRef{Body: bid, To: ref})
+			out = append(out, LinkRef{From: bid, To: ref})
 		}
 	}
 	return out, nil
@@ -420,11 +403,11 @@ func (a *App) linksInto(targetSet map[string]bool, re *regexp.Regexp) ([]LinkRef
 func (a *App) unlinkBodies(links []LinkRef, re *regexp.Regexp, targetSet map[string]bool) error {
 	done := map[string]bool{}
 	for _, l := range links {
-		if done[l.Body] {
+		if done[l.From] {
 			continue
 		}
-		done[l.Body] = true
-		body, err := a.Store.LoadBody(l.Body)
+		done[l.From] = true
+		body, err := a.Store.LoadBody(l.From)
 		if err != nil {
 			return err
 		}
@@ -432,58 +415,13 @@ func (a *App) unlinkBodies(links []LinkRef, re *regexp.Regexp, targetSet map[str
 		if n == 0 {
 			continue
 		}
-		if err := a.saveBody(l.Body, text); err != nil {
+		if err := a.saveBody(l.From, text); err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-// guardReferenceOwners runs the session guard over every entity a --force
-// removal edits besides the targets: the tasks losing a dep edge or a box, the
-// boxes losing a dep edge, and the owners of the de-linked bodies (a task, a
-// box, or nobody for an orphan body). epics may be nil when no box is in play.
-func (a *App) guardReferenceOwners(idx *core.Index, epics []core.Epic, refs References) error {
-	epicByID := core.EpicsByID(epics)
-	guardOwner := func(id string) error {
-		if t, i := idx.Find(id); i >= 0 {
-			return a.guardTask(t)
-		}
-		if e := epicByID[id]; e != nil {
-			return a.guardRepos(e.ID, e.Repos, "")
-		}
-		return nil
-	}
-	for _, d := range refs.Deps {
-		if err := guardOwner(d.From); err != nil {
-			return err
-		}
-	}
-	for _, m := range refs.Members {
-		if err := guardOwner(m.Task); err != nil {
-			return err
-		}
-	}
-	for _, m := range refs.Followers {
-		if err := guardOwner(m.Task); err != nil {
-			return err
-		}
-	}
-	for _, d := range refs.EpicDeps {
-		if err := guardOwner(d.From); err != nil {
-			return err
-		}
-	}
-	for _, d := range refs.Successors {
-		if err := guardOwner(d.From); err != nil {
-			return err
-		}
-	}
-	for _, l := range refs.Links {
-		if err := guardOwner(l.Body); err != nil {
-			return err
-		}
-	}
+	// These bodies change after the index was saved: a held task among them
+	// has not been told yet.
+	a.noteForeignClaims(nil)
 	return nil
 }
 

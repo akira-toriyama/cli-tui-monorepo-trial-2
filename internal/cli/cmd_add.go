@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,11 +11,12 @@ import (
 	"github.com/akira-toriyama/furrow/v10/internal/app"
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func newAddCmd() *cobra.Command {
 	var (
-		status     string
+		lane       string
 		priority   int
 		value      int
 		effort     int
@@ -30,66 +32,102 @@ func newAddCmd() *cobra.Command {
 		epicRef    string
 		due        string
 		repeatSpec string
-		anchorRef  string
+		followsRef string
+		unfiled    bool
+		assignee   string
 	)
 	cmd := &cobra.Command{
 		Use:   "add <title>...",
 		Short: "Add a task (or many with --stdin / --batch)",
 		Long: "Add a task. The id is assigned automatically (frozen, never reused) and a\n" +
-			"bodies/<id>.md file is created, seeded with the title as a heading.\n\n" +
+			"bodies/<id>.md file is created, seeded with the title as a heading. It takes\n" +
+			"one title, a list of titles, or a file of task objects:\n" +
+			"\n" +
+			"  furrow add \"<title>\" --lane ready -e <epic>\n" +
+			"  furrow add --stdin -l chore              # one title per line, one write\n" +
+			"  furrow add --batch plan.ndjson --json    # one JSON object per task\n" +
+			"\n" +
+			"The paragraphs go in the order one add meets them — where the task belongs,\n" +
+			"its epic, its body, its estimates, its due and repeat — then the two bulk\n" +
+			"forms, --stdin and --batch.\n" +
+			"\n" +
+			"Where a task belongs: with no -r it belongs to the board repo (the repo of the\n" +
+			"checkout the add runs in; `furrow board` prints it as the scope), and with no\n" +
+			"board repo it is a draft, which stderr says when neither --draft nor a scope\n" +
+			"declared as `repo = \"\"` asked for one. -r names where it belongs INSTEAD: the\n" +
+			"board repo is not added to the repos -r names. A task filed for another repo\n" +
+			"this way is delegated to the board repo — `assignee_repo` is set to it, a\n" +
+			"stderr note says so — so a `next` scoped to this checkout's repo still lists\n" +
+			"what was filed here, whichever repo it belongs to. Name the board repo among\n" +
+			"the -r values and the task belongs to it too, with no assignee repo.\n" +
+			"--assignee-repo <repo> names the repo that works the task yourself (resolved\n" +
+			"as -r is; it need not be one of the task's repos) and replaces that\n" +
+			"derivation: `-r <repo> --assignee-repo <repo>` files a wish for another repo\n" +
+			"to act on, in that repo's `next` and not in this one's.\n" +
+			"`furrow set <id> --clear-assignee-repo` removes an assignee repo afterwards.\n" +
+			"\n" +
+			"Epic: an -e/--epic miss is exit 2 (epic-not-found, with the epics in\n" +
+			"candidates when the board has any). --unfiled creates the task in no epic,\n" +
+			"also where a bare add would inherit the scope's one active epic; an empty -e\n" +
+			"'' is exit 2, never that. Leaving a task unfiled is legal; a board that sets\n" +
+			"[lint].epic_required gets lint's epic-required error for an open one.\n" +
+			"\n" +
+			"Body: --body is the markdown ITSELF (`-` reads stdin); --body-file <path>\n" +
+			"reads it from a file, and an empty file is exit 2. A one-line --body naming an\n" +
+			"existing file is exit 2 with the spellings that work in candidates — never a\n" +
+			"task whose body is the path.\n" +
+			"\n" +
+			"Estimates: an out-of-range --value/--effort clamps to 1..5 with a stderr note.\n" +
+			"\n" +
+			"Due: --due promises the task for an instant: `2026-08-04` (that WHOLE day — it\n" +
+			"binds 23:59:59 in the board's calendar, so the day never starts out overdue),\n" +
+			"`2026-08-04T10:30`, an RFC3339 instant, or a signed offset such as `+1d`.\n" +
+			"\n" +
+			"Repeat: --repeat makes the task RECUR: a short spelling (daily, every <n>\n" +
+			"days, weekly, weekly on <days>, every <n> weeks on <days>, monthly, monthly on\n" +
+			"<day-of-month>, monthly on last, monthly on <nth> <weekday>, monthly on last\n" +
+			"<weekday>, every <n> months on <day-of-month>, yearly, every <n> years),\n" +
+			"optionally ending in `until <date>` or `for <n> times` (never both), or a raw\n" +
+			"RFC 5545 RRULE line — minus a DTSTART, which is exit 2 in either spelling: the\n" +
+			"series starts at --due, which --repeat therefore requires, and that first date\n" +
+			"becomes the immovable series anchor. The anchor need not land on the rule: an\n" +
+			"off-lattice one is a live occurrence OUTSIDE the series (`--due <a Friday>\n" +
+			"--repeat 'weekly on mon for 3 times'` is four tasks), and a stderr note names\n" +
+			"the rule's own first date. A day past 28 SKIPS the months that lack it\n" +
+			"(`monthly on last` always lands), as does a 5th weekday (`monthly on last fri`\n" +
+			"always lands), and February 29 skips the years that lack one; each says so at\n" +
+			"bind time, and --json carries the same messages in `repeat_warnings` beside\n" +
+			"the created task (absent when there are none). Only a close advances a series\n" +
+			"— see `furrow done --help`.\n" +
+			"\n" +
 			"With --stdin, read one title per line from stdin and create them all in a\n" +
-			"single write (blank lines skipped); the shared flags apply to every task.\n\n" +
-			"With --batch <file|->, read NDJSON — one JSON object per line, one task each\n" +
-			"— and create them all in a single write with per-task fields: title (required),\n" +
-			"status, priority, value, effort, labels, repos, draft, epic (\"\" = unfiled on\n" +
-			"purpose), deps, refs, body, checklist, due, repeat, anchor (the epic whose\n" +
-			"day the due follows) and key. An unknown field is exit 2 with the\n" +
-			"vocabulary in candidates. The shared flags are the\n" +
+			"single write (blank lines skipped); the shared flags apply to every task.\n" +
+			"\n" +
+			"With --batch <file|->, read NDJSON — one JSON object per line, one task each —\n" +
+			"and create them all in a single write with per-task fields: title (required),\n" +
+			"lane, priority, value, effort, labels, repos, draft, assignee_repo, epic,\n" +
+			"unfiled (true = no epic, on purpose), deps, refs, body, checklist, due,\n" +
+			"repeat, follows (the epic whose day the due follows) and key. An unknown field\n" +
+			"is exit 2 with the vocabulary in candidates. The shared flags are the\n" +
 			"defaults: a scalar field on the line replaces the flag's value, a list field\n" +
-			"(labels, repos, deps, refs, checklist) unions with it. A checklist entry is\n" +
-			"a string (an unticked item) or the shard's own item object\n" +
-			"{\"text\": \"...\", \"done\": true}, so a board exported with its ticks reads\n" +
-			"back with them; a key the object does not have is exit 2, like an unknown\n" +
-			"field. `key` names the line INSIDE the batch only: a dep may cite another\n" +
-			"line's key instead of an id, and a [[key]] in a title, body, or checklist\n" +
-			"item becomes [[id]] once ids are minted — so an epic with a dependency\n" +
-			"graph is written in one file, in any order, with no id known in advance.\n" +
-			"Keys never reach the board; --json echoes each task's key beside it, which\n" +
-			"is how a caller learns the ids. A duplicate key, a key that is an existing\n" +
-			"id, a dep naming neither an id nor a key, or a dep cycle inside the batch\n" +
-			"is exit 2 and writes nothing.\n\n" +
-			"--body is the markdown ITSELF (`-` reads stdin); --body-file <path> reads\n" +
-			"it from a file, and an empty file is exit 2. A one-line --body naming an\n" +
-			"existing file is exit 2 with the spellings that work in candidates —\n" +
-			"never a task whose body is the path.\n\n" +
-			"An out-of-range --value/--effort clamps to 1..5 with a stderr note. An\n" +
-			"-e/--epic miss is exit 2 (epic-not-found, with the boxes in candidates\n" +
-			"when the board has any). Leaving a task unfiled is legal here, but an\n" +
-			"open unfiled task is lint's epic-required error once the board has a box.\n\n" +
-			"--due promises the task for an instant: `2026-08-04` (that WHOLE day — it\n" +
-			"binds 23:59:59 in the board's calendar, so the day never starts out\n" +
-			"overdue), `2026-08-04T10:30`, an RFC3339 instant, or a signed offset such\n" +
-			"as `+1d`. --repeat makes the task RECUR: a short spelling (daily, every <n>\n" +
-			"days, weekly, weekly on <days>, every <n> weeks on <days>, monthly, monthly\n" +
-			"on <day-of-month>, monthly on last, monthly on <nth> <weekday>, monthly on\n" +
-			"last <weekday>, every <n> months on <day-of-month>, yearly, every <n>\n" +
-			"years), optionally ending in `until <date>` or `for <n> times` (never\n" +
-			"both), or a raw RFC 5545 RRULE line — minus a DTSTART, which is exit 2 in\n" +
-			"either spelling: the series starts at --due, which --repeat therefore\n" +
-			"requires, and that first date becomes the immovable series anchor. The\n" +
-			"anchor need not land on the rule: an off-lattice one is a live occurrence\n" +
-			"OUTSIDE the series (`--due <a Friday> --repeat 'weekly on mon for 3 times'`\n" +
-			"is four tasks), and a stderr note names the rule's own first date. A day\n" +
-			"past 28 SKIPS the months that lack it (`monthly on last` always lands), as\n" +
-			"does a 5th weekday (`monthly on last fri` always lands), and February 29\n" +
-			"skips the years that lack one; each says so at bind time, and --json\n" +
-			"carries the same messages in `repeat_warnings` beside the created task\n" +
-			"(absent when there are none). Only a close advances a series — see\n" +
-			"`furrow done --help`.",
+			"(labels, repos, deps, refs, checklist) unions with it. A checklist entry is a\n" +
+			"string (an unticked item) or the shard's own item object {\"text\": \"...\",\n" +
+			"\"done\": true}, so a board exported with its ticks reads back with them; a key\n" +
+			"the object does not have is exit 2, like an unknown field.\n" +
+			"\n" +
+			"Keys in a batch: `key` names the line INSIDE the batch only: a dep may cite\n" +
+			"another line's key instead of an id, and a [[key]] in a title, body, or\n" +
+			"checklist item becomes [[id]] once ids are minted — so an epic with a\n" +
+			"dependency graph is written in one file, in any order, with no id known in\n" +
+			"advance. Keys never reach the board; --json echoes each task's key beside it,\n" +
+			"which is how a caller learns the ids. A duplicate key, a key that is an\n" +
+			"existing id, a dep naming neither an id nor a key, or a dep cycle inside the\n" +
+			"batch is exit 2 and writes nothing.",
 		Example: "  furrow add \"Wire up the config loader\"\n" +
-			"  furrow add \"Fix flaky sync test\" -s ready -l bug --value 4 --effort 2\n" +
+			"  furrow add \"Fix flaky sync test\" --lane ready -l bug --value 4 --effort 2\n" +
 			"  furrow add \"Cross-repo epic\" -r akira-toriyama/furrow -r akira-toriyama/cifail\n" +
-			"  furrow add \"Check the nightly run landed\" -s waiting --due 2026-08-04T10:30\n" +
+			"  furrow add \"Expose the exit code\" -r owner/lib --assignee-repo owner/lib   # owner/lib works it\n" +
+			"  furrow add \"Check the nightly run landed\" --lane waiting --due 2026-08-04T10:30\n" +
 			"  furrow add \"Design the cache\" --body-file notes.md\n" +
 			"  git grep -l TODO | furrow add --stdin -l chore   # one task per line\n" +
 			"  furrow add --batch plan.ndjson -e travel --json   # per-task fields, keys for deps and [[links]]",
@@ -120,9 +158,15 @@ func newAddCmd() *cobra.Command {
 			// and silently creating a DATELESS task would drop the promise where
 			// nothing — not brief, not lint — could ever report it again.
 			if err := emptyFlagRemedyErr(cmd, "",
+				flagRemedy{"epic", "pass the epic to file the task under, or use --unfiled to create it in none"},
+				flagRemedy{"repo", "pass a repo (owner/repo or a unique short name), or use --draft to create the task with none"},
+				flagRemedy{"assignee-repo", "pass the repo that works the task, or drop the flag"},
+				flagRemedy{"lane", "pass a lane, or drop the flag for the default lane"},
+				flagRemedy{"label", "pass a label, or drop the flag"},
+				flagRemedy{"dep", "pass the id of a task this one waits on, or drop the flag"},
 				flagRemedy{"due", "pass a date, or drop the flag to create the task without one"},
 				flagRemedy{"repeat", "pass a rule, or drop the flag to create the task without one"},
-				flagRemedy{"anchor", "pass the epic whose day the due follows, or drop the flag"},
+				flagRemedy{"follows", "pass the epic whose day the due follows, or drop the flag"},
 			); err != nil {
 				return err
 			}
@@ -146,12 +190,12 @@ func newAddCmd() *cobra.Command {
 				return err
 			}
 			opts := app.AddOpts{
-				Status: status, Labels: labels, Repos: repos, Draft: draft,
+				Lane: lane, Labels: labels, Repos: repos, Draft: draft, AssigneeRepo: assignee,
 				Deps: deps, Refs: refs, Body: bodyText, Checklist: app.UncheckedItems(checks),
-				Epic: epicRef, Due: due, Repeat: repeatSpec, Anchor: anchorRef,
-				// An explicit `-e ''` means "unfiled, on purpose" — suppress the
+				Epic: epicRef, Due: due, Repeat: repeatSpec, Follows: followsRef,
+				// --unfiled means "no epic, on purpose" — it suppresses the
 				// active-epic inheritance a bare add gets.
-				NoEpic: cmd.Flags().Changed("epic") && epicRef == "",
+				NoEpic: unfiled,
 			}
 			if cmd.Flags().Changed("priority") {
 				p := priority
@@ -184,37 +228,41 @@ func newAddCmd() *cobra.Command {
 			// the created task.
 			warnClamp("value", opts.Value, t.Value)
 			warnClamp("effort", opts.Effort, t.Effort)
-			warnShadowedDraft(a, opts.Draft, len(t.Repos) == 0)
+			warnDrafted(a, opts.Draft, draftCount([]core.Task{*t}))
 			noteInheritedEpic(cmd, []core.Task{*t})
+			noteDelegatedHere(opts, []core.Task{*t})
+			noteEpicOtherRepo(a, []*core.Task{t})
 			warns := noteRepeatBinds(a, []core.Task{*t})
 			printOK("added", addedTaskView{Task: *t, RepeatWarnings: warns[0]})
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "", "lane (default: config lanes.default)")
+	cmd.Flags().StringVar(&lane, "lane", "", "lane (default: config lanes.default)")
 	cmd.Flags().IntVarP(&priority, "priority", "p", 0, "explicit priority (default: append in lane; a value already held in the lane is disclosed in a note)")
 	cmd.Flags().IntVar(&value, "value", 0, "coarse 1..5 value estimate (clamped; omit to leave unset)")
 	cmd.Flags().IntVar(&effort, "effort", 0, "coarse 1..5 effort estimate (clamped; omit to leave unset)")
 	cmd.Flags().StringSliceVarP(&labels, "label", "l", nil, "label (repeatable; comma-separated)")
-	cmd.Flags().StringSliceVarP(&repos, "repo", "r", nil, "repo to attach (owner/repo, or a unique short name; repeatable; comma-separated)")
+	cmd.Flags().StringSliceVarP(&repos, "repo", "r", nil, "repo the task belongs to (owner/repo, or a unique short name; repeatable; comma-separated; default: the board repo, which -r replaces)")
 	cmd.Flags().BoolVar(&draft, "draft", false, "create as a draft (no repo attached; suppresses the board repo); conflicts with -r")
-	cmd.Flags().StringVarP(&epicRef, "epic", "e", "", "epic to file this task under (id, unique id prefix, or unique title substring; default: the scope's single active epic, '' stays unfiled)")
+	cmd.Flags().StringVar(&assignee, "assignee-repo", "", "name the one repo that works the task (owner/repo or a unique short name; it need not be one of the task's repos)")
+	cmd.Flags().StringVarP(&epicRef, "epic", "e", "", "epic to file this task under (id, unique id prefix, or unique title substring; default: the scope's single active epic)")
+	cmd.Flags().BoolVar(&unfiled, "unfiled", false, "create in no epic (suppresses the active-epic inheritance); conflicts with -e")
+	cmd.MarkFlagsMutuallyExclusive("epic", "unfiled")
 	cmd.Flags().StringVar(&due, "due", "", "promise this for a date: 2026-08-04 (that whole day), 2026-08-04T10:30, an RFC3339 instant, or an offset like +1d")
 	cmd.Flags().StringVar(&repeatSpec, "repeat", "", "recur when closed: daily | every 2 weeks on mon,thu | monthly on last fri | ... (needs --due; a raw RRULE line also works, minus a DTSTART — --due is the series start)")
-	cmd.Flags().StringVar(&anchorRef, "anchor", "", "make the due follow this epic's day (the box must carry one; needs --due, refused beside --repeat): when the day moves, so does the due")
-	cmd.MarkFlagsMutuallyExclusive("anchor", "repeat")
+	cmd.Flags().StringVar(&followsRef, "follows", "", "make the due follow this epic's day (the epic must carry one; needs --due, refused beside --repeat): when the day moves, so does the due")
+	cmd.MarkFlagsMutuallyExclusive("follows", "repeat")
 	cmd.Flags().StringSliceVar(&deps, "dep", nil, "dependency task id (repeatable; comma-separated)")
 	cmd.Flags().StringArrayVar(&refs, "ref", nil, "reference (file:line or URL; verbatim; repeatable)")
 	body.register(cmd, "initial body markdown itself, never a path ('-' reads stdin; default: a heading from the title)")
 	cmd.Flags().StringArrayVar(&checks, "check", nil, "seed an unchecked checklist item (repeatable; text verbatim)")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read one task title per line from stdin; create all in one write")
 	cmd.Flags().StringVar(&batch, "batch", "", "read NDJSON (one task object per line; '-' = stdin) with per-task fields and batch-local keys for deps and [[links]]; create all in one write")
-	// A title that begins with '-' (e.g. `add --ndjson-ish title`) is parsed as a
-	// flag → "unknown flag". Steer the caller to the `--` separator instead of a
-	// bare cobra usage error, so an agent recovers without guessing.
 	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
-		if msg := err.Error(); strings.HasPrefix(msg, "unknown flag") || strings.HasPrefix(msg, "unknown shorthand flag") {
-			return core.Validationf("", "%s — a title starting with '-' needs a `--` separator: furrow add -- \"<title>\"", msg)
+		// --stdin and --batch bring the titles themselves, so beside them an
+		// unknown flag is never one.
+		if !stdin && batch == "" && isDashText(c, err, 0) {
+			return dashTextErr(err, "a title starting with '-' needs a `--` separator: furrow add -- \"<title>\"")
 		}
 		return err
 	})
@@ -250,9 +298,13 @@ func addFromStdin(cmd *cobra.Command, a *app.App, lock func() error, opts app.Ad
 	if err != nil {
 		return err
 	}
-	drafted := len(created) > 0 && len(created[0].Repos) == 0
-	warnShadowedDraft(a, opts.Draft, drafted)
+	// Every line carries the flags' estimate, so one task answers for all.
+	warnClamp("value", opts.Value, created[0].Value)
+	warnClamp("effort", opts.Effort, created[0].Effort)
+	warnDrafted(a, opts.Draft, draftCount(created))
 	noteInheritedEpic(cmd, created)
+	noteDelegatedHere(opts, created)
+	noteEpicOtherRepo(a, taskPtrs(created))
 	warns := noteRepeatBinds(a, created)
 	views := make([]addedTaskView, 0, len(created))
 	for i := range created {
@@ -291,8 +343,8 @@ func noteRepeatBinds(a *app.App, created []core.Task) [][]string {
 
 // noteInheritedEpic discloses on stderr that a bare add (no -e) filed the
 // created task(s) under the scope's single active epic — the inheritance must
-// never be silent, and the escape (`-e ""` now, `set <id> -e ""` after) rides
-// in the same line. One note per command, whatever the arity.
+// never be silent, and the escape (`--unfiled` now, `set <id> --clear-epic`
+// after) rides in the same line. One note per command, whatever the arity.
 func noteInheritedEpic(cmd *cobra.Command, created []core.Task) {
 	if cmd.Flags().Changed("epic") {
 		return // explicit -e: nothing was inherited
@@ -307,21 +359,82 @@ func noteInheritedEpic(cmd *cobra.Command, created []core.Task) {
 	if n == 0 {
 		return
 	}
-	fmt.Fprintf(errOut, "note: filed under active epic %s (inherited; -e '' creates unfiled, `furrow set <id> -e ''` unfiles)\n", epic)
+	fmt.Fprintf(errOut, "note: filed under active epic %s (inherited; --unfiled creates unfiled, `furrow set <id> --clear-epic` unfiles)\n", epic)
 }
 
-// warnShadowedDraft raises doctor's scope-shadowed finding at the moment it
-// bites: a task (or batch — the shared flags make them uniform) that landed
-// repo-less, NOT because --draft asked for it, from inside a configured
-// board's own tree. One stderr line, exit unchanged — local work is never
-// blocked, it just stops being silent.
-func warnShadowedDraft(a *app.App, draftFlag, drafted bool) {
-	if draftFlag || !drafted {
+// noteDelegatedHere discloses on stderr that an add made this checkout's repo
+// the assignee repo of what it created: -r named where the task belongs, that
+// left this repo out, and the task is handed to this checkout so that it stays
+// in its next (app's placeAdd). Never silent — it is a field nobody typed —
+// and the line carries both ways out. shared is the opts every created task
+// was made with: an add that named its own assignee repo derived nothing, so
+// it has nothing to disclose (--batch passes only the lines that named none).
+// One note per command, whatever the arity: an add runs in one checkout, so
+// every delegated task names the same repo.
+func noteDelegatedHere(shared app.AddOpts, created []core.Task) {
+	if shared.AssigneeRepo != "" {
+		return
+	}
+	n, repo := 0, ""
+	for _, t := range created {
+		if t.AssigneeRepo != "" {
+			n++
+			repo = t.AssigneeRepo
+		}
+	}
+	if n == 0 {
+		return
+	}
+	fmt.Fprintf(errOut, "note: %d task(s) delegated to %s — -r names where a task belongs, and this checkout works it (assignee repo; `--assignee-repo <repo>` on add names another, `furrow set <id> --clear-assignee-repo` hands it to the repos it belongs to)\n", n, repo)
+}
+
+// noteEpicOtherRepo says on stderr, of tasks a write just filed or re-homed,
+// what lint's epic-other-repo will say of them (app.EpicOtherRepoNotes): one
+// note per task, exit unchanged.
+func noteEpicOtherRepo(a *app.App, tasks []*core.Task) {
+	for _, n := range a.EpicOtherRepoNotes(tasks) {
+		stderrNote(n)
+	}
+}
+
+// taskPtrs is ts as pointers into it, for the helpers that take a write's
+// tasks that way.
+func taskPtrs(ts []core.Task) []*core.Task {
+	ps := make([]*core.Task, len(ts))
+	for i := range ts {
+		ps[i] = &ts[i]
+	}
+	return ps
+}
+
+// warnDrafted says on stderr that an add drafted — n tasks landed repo-less,
+// NOT because --draft asked for it. Inside a configured board's own tree that
+// is doctor's scope-shadowed finding, raised at the moment it bites; on a
+// board no scope declaration reaches it is the note naming default_repo
+// (app.UnscopedDraftNote). One line, exit unchanged — the write is never
+// blocked, it just stops being silent. A failed "auto" has spoken at open.
+func warnDrafted(a *app.App, draftFlag bool, n int) {
+	if draftFlag || n == 0 {
 		return
 	}
 	if w := a.ShadowedDraftWarning("."); w != "" {
 		stderrWarn(w)
+		return
 	}
+	if note := a.UnscopedDraftNote(n); note != "" {
+		stderrNote(note)
+	}
+}
+
+// draftCount counts the created tasks that carry no repo.
+func draftCount(created []core.Task) int {
+	n := 0
+	for i := range created {
+		if len(created[i].Repos) == 0 {
+			n++
+		}
+	}
+	return n
 }
 
 func newEditCmd() *cobra.Command {
@@ -331,7 +444,8 @@ func newEditCmd() *cobra.Command {
 		Short: "Edit a task's or epic's markdown body in $EDITOR, or replace it with --body",
 		Long: "Open bodies/<id>.md in $EDITOR. In a non-interactive context (no TTY) it\n" +
 			"prints the absolute body path instead of launching an editor, so an agent\n" +
-			"can edit the file directly.\n\n" +
+			"can edit the file directly. Either way that is a hand edit: `updated` does\n" +
+			"not advance.\n\n" +
 			"--body \"<markdown>\" skips the editor entirely: it REPLACES the whole body\n" +
 			"AND stamps the entity's `updated`, in one command — the non-interactive\n" +
 			"edit. Pass `-` to read the new body from stdin (the shared `-`=stdin\n" +
@@ -348,13 +462,34 @@ func newEditCmd() *cobra.Command {
 			"staleness signals (revisit, lint's reconcile-gap) honest — prefer\n" +
 			"`furrow note <id>` when you mean to APPEND a progress paragraph rather\n" +
 			"than rewrite.\n\n" +
+			"A replacement carries only what its author read, so whatever anyone wrote\n" +
+			"into the body after that read is gone once it lands. --expect-updated\n" +
+			"<updated> stops that: pass the `updated` that `furrow show <id> --json`\n" +
+			"gave with the body you rewrote, and a task or epic written since then is\n" +
+			"refused — exit 2, kind `stale-read`, `details` {expected, actual}, and\n" +
+			"nothing is written, neither the body nor `updated`. The way on is to read\n" +
+			"it again (`furrow show <id>`), redo the edit on that body, and pass its\n" +
+			"`updated`. Instants are compared, so any zone's spelling of the stamp\n" +
+			"matches. The flag sees what moves `updated` and nothing else: a write\n" +
+			"in the same second as the stamp (it has one-second resolution), a hand\n" +
+			"edit of the body file, and the [[id]] links `rm --force` rewrites in a\n" +
+			"body are not seen. Without the flag the replacement lands whatever\n" +
+			"happened in between. Only this write takes the flag: no other write\n" +
+			"undoes what another writer made.\n\n" +
+			"The flag compares with this checkout's copy of the board. What another\n" +
+			"clone wrote and this one has not pulled is not seen: the replacement\n" +
+			"lands here, and the `furrow sync` where the two writes meet merges the\n" +
+			"bodies line by line and keeps both sides' lines (the `merge=union` that\n" +
+			"`furrow init` sets for bodies). Nothing is lost, and a section both\n" +
+			"rewrote then holds both versions. So run `furrow sync` before the read,\n" +
+			"and read the body again after the sync that follows the write.\n\n" +
 			"<id> may name a TASK or an EPIC — both entities' prose lives in the one\n" +
 			"bodies/ directory, so this is the same file either way; store membership\n" +
 			"routes it, never the id's prefix.",
 		Example: "  furrow edit t-k3m9p\n" +
 			"  furrow edit t-k3m9p --body-file plan.md    # replace the body from a file\n" +
 			"  ridge-editor-save | furrow edit t-k3m9p --body -   # replace from stdin\n" +
-			"  furrow edit t-k3m9p --body-file plan.md           # replace from a file",
+			"  furrow edit t-k3m9p --body-file plan.md --expect-updated 2026-12-15T07:02:09Z   # refused if written since that read",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, lock, err := openAppLockLater()
@@ -373,7 +508,7 @@ func newEditCmd() *cobra.Command {
 			disarmAutoCommit()
 			// The guard describes a write; the editor path never writes the
 			// shard, so a set flag there would be silently meaningless.
-			if f := cmd.Flags().Lookup(expectUpdatedFlag); f != nil && f.Value.String() != "" {
+			if cmd.Flags().Changed(expectUpdatedFlag) {
 				return core.Validationf(args[0], "--expect-updated only applies to the --body / --body-file replacement write")
 			}
 			path, err := a.EditPath(args[0])
@@ -383,11 +518,8 @@ func newEditCmd() *cobra.Command {
 			// furrow's own part is over: the editor may stay open for an hour,
 			// and a body is free prose that needs no lock.
 			releaseBoardLock()
-			// EditPath is guarded like every write, so an idle occupant's
-			// warning has to be drained here as the mutators drain it.
-			warn := sessionGuardExtra(a)
 			if jsonMode() {
-				emitObject(mergeExtra(map[string]any{"path": path}, warn))
+				emitObject(map[string]any{"path": path})
 				return nil
 			}
 			// Non-interactive: emit the path; the caller (or Claude) edits it.
@@ -419,10 +551,16 @@ func newEditCmd() *cobra.Command {
 // `replaced_bytes` — the byte count written, not the text echoed back: unlike
 // a note, a body is unbounded and the caller just supplied it. A replacement
 // equal to the stored body writes nothing, so the key is OMITTED (as
-// `clamped`/`renumbered`/`stale_read` are when their event did not happen),
-// never 0, and the human verb reads "unchanged".
+// `clamped`/`renumbered` are when their event did not happen), never 0, and
+// the human verb reads "unchanged". --expect-updated is parsed before the lock
+// and judged inside the write (app.SetBody), so a stale read is refused with
+// nothing written.
 func editSetBody(cmd *cobra.Command, a *app.App, lock func() error, ref string, body *bodyFlags) error {
 	text, err := body.text(cmd, true)
+	if err != nil {
+		return err
+	}
+	expect, err := expectUpdatedArg(cmd, ref)
 	if err != nil {
 		return err
 	}
@@ -449,25 +587,17 @@ func editSetBody(cmd *cobra.Command, a *app.App, lock func() error, ref string, 
 		return err
 	}
 	if epic {
-		expected, guard, gerr := expectUpdatedArg(cmd, ref)
-		if gerr != nil {
-			return gerr
-		}
-		before, after, replaced, serr := a.EpicSetBody(ref, text)
+		before, after, replaced, serr := a.EpicSetBody(ref, text, expect)
 		if serr != nil {
 			return serr
 		}
-		extra := effect(replaced)
-		if guard && before != nil {
-			extra = mergeExtra(extra, staleReadExtra(before.ID, &before.Updated, expected))
-		}
-		printEpicMutation(a, verb(replaced), before, after, extra)
+		printEpicMutation(a, verb(replaced), before, after, effect(replaced))
 		return nil
 	}
 	replaced := false
-	return emitMutationVerb(cmd, a, func() string { return verb(replaced) }, ref,
+	return emitMutationVerb(a, func() string { return verb(replaced) }, ref,
 		func() (*core.Task, error) {
-			t, r, err := a.SetBody(ref, text)
+			t, r, err := a.SetBody(ref, text, expect)
 			replaced = r
 			return t, err
 		},
@@ -481,4 +611,46 @@ func firstNonEmpty(ss ...string) string {
 		}
 	}
 	return ""
+}
+
+// isDashText reports whether a flag-parse error is the one a positional TEXT
+// starting with '-' produces — pflag reads `furrow add "- x"`'s title as a
+// flag group — and not a mistyped flag. `at` is how many positionals precede
+// the text (0 for `add <title>`, 1 for `note <id> <text>`).
+//
+// The offending token must sit in the text's slot, and it must be unable to
+// be a flag beside a text: it holds whitespace, which no flag name does, or
+// it is the last argument, so the command line has no other text. A typo
+// with the text after it (`add --lable x "title"`) is therefore not one, and
+// a caller told to add `--` would file the typo as the text.
+func isDashText(c *cobra.Command, err error, at int) bool {
+	var unknown *pflag.NotExistError
+	if !errors.As(err, &unknown) || len(c.Flags().Args()) != at || len(commandLine) == 0 {
+		return false
+	}
+	last := commandLine[len(commandLine)-1]
+	if group := unknown.GetSpecifiedShortnames(); group != "" {
+		// A shorthand group is reported from its first unknown letter on.
+		return strings.ContainsAny(group, " \t\n") ||
+			(strings.HasPrefix(last, "-") && !strings.HasPrefix(last, "--") && strings.HasSuffix(last, group))
+	}
+	name := unknown.GetSpecifiedName()
+	return strings.ContainsAny(name, " \t\n") || last == "--"+name
+}
+
+// dashTextErr is the refusal isDashText's case gets: pflag's own sentence,
+// then the spelling that passes the text.
+func dashTextErr(err error, advice string) error {
+	return core.Validationf("", "%s — %s", err.Error(), advice)
+}
+
+// hintDashText gives a command whose positional `at` is free text the
+// isDashText refusal; every other flag error stays the bare usage error.
+func hintDashText(cmd *cobra.Command, at int, advice string) {
+	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		if isDashText(c, err, at) {
+			return dashTextErr(err, advice)
+		}
+		return err
+	})
 }

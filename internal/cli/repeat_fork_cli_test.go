@@ -44,14 +44,14 @@ func wantCarriers(t *testing.T, want ...string) {
 func ruleOf(t *testing.T, id string) (rule, lane string) {
 	t.Helper()
 	out := mustRun(t, "--json", "show", id, "--no-body")
-	var rows []struct {
+	var row struct {
 		Repeat string `json:"repeat"`
-		Status string `json:"status"`
+		Status string `json:"lane"`
 	}
-	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 {
+	if err := json.Unmarshal([]byte(out), &row); err != nil {
 		t.Fatalf("show %s --json: %v\n%s", id, err, out)
 	}
-	return rows[0].Repeat, rows[0].Status
+	return row.Repeat, row.Status
 }
 
 // linkPrevious hand-writes id's body so its first line names prev as the task
@@ -161,7 +161,7 @@ func TestSetRepeatRefusesARuleAboveTheLiveCarrier(t *testing.T) {
 				mustRun(t, "move", pred, "inbox")
 				return pred, next
 			},
-			set:      func(pred string) []string { return []string{"set", pred, "--repeat", "weekly", "-s", "done"} },
+			set:      func(pred string) []string { return []string{"set", pred, "--repeat", "weekly", "--lane", "done"} },
 			rule:     "weekly",
 			offersRm: true,
 		},
@@ -222,7 +222,7 @@ func TestSetRepeatForkRefusalIsAllOrNothing(t *testing.T) {
 		next := mintedBy(t, "done", pred)[0]
 		mustRun(t, "move", pred, "inbox")
 
-		fe, _ := runErr(t, "set", next, pred, "--repeat", "weekly", "-s", "done")
+		fe, _ := runErr(t, "set", next, pred, "--repeat", "weekly", "--lane", "done")
 		wantForkRefusal(t, fe, next, "weekly", true)
 		wantCarriers(t, next)
 		for _, id := range []string{pred, next} {
@@ -292,7 +292,7 @@ func TestSetRepeatBindsOnceNoLiveCarrierRunsBelow(t *testing.T) {
 
 // A selection's preview must not promise the write --yes refuses: the row
 // above a live carrier is marked, the count says nothing will be written, and
-// a `-s done` riding along promises no occurrence.
+// a `--lane done` riding along promises no occurrence.
 func TestSetRepeatPreviewMarksTheRowAboveALiveCarrier(t *testing.T) {
 	initStore(t)
 	pred := addSeries(t, "chore")
@@ -324,7 +324,7 @@ func TestSetRepeatPreviewMarksTheRowAboveALiveCarrier(t *testing.T) {
 		t.Errorf("preview refused = %v, want [%s]", p.Refused, pred)
 	}
 
-	closing := []string{"set", "-q", "has:due", "--repeat", "weekly", "-s", "done"}
+	closing := []string{"set", "-q", "has:due", "--repeat", "weekly", "--lane", "done"}
 	if out := mustRun(t, closing...); strings.Contains(out, tagWillRepeat) || strings.Contains(out, tagWillComplete) {
 		t.Errorf("preview promises a series step of a write --yes refuses:\n%s", out)
 	}
@@ -414,7 +414,7 @@ func TestLintReportsASeriesCarriedByMoreThanOneTask(t *testing.T) {
 				}
 				return
 			}
-			if len(ps) != 1 || code != int(core.CodeValidation) {
+			if len(ps) != 1 || code != int(core.CodeUnhealthy) {
 				t.Fatalf("lint --code repeat-fork = %v (exit %d), want one error finding", ps, code)
 			}
 			p := ps[0]
@@ -468,11 +468,11 @@ func TestLintRepeatForkFollowsTheFiltersAndTheBoardsSeverity(t *testing.T) {
 	a, b := addSeries(t, "a"), addSeries(t, "b")
 	linkPrevious(t, b, a)
 
-	if ps, code := forkFindings(t); len(ps) != 1 || ps[0].Severity != core.SevError || code != int(core.CodeValidation) {
-		t.Fatalf("lint --code repeat-fork = %v (exit %d), want the one error and exit 2", ps, code)
+	if ps, code := forkFindings(t); len(ps) != 1 || ps[0].Severity != core.SevError || code != int(core.CodeUnhealthy) {
+		t.Fatalf("lint --code repeat-fork = %v (exit %d), want the one error and exit 1", ps, code)
 	}
-	if ps, code := forkFindings(t, "--severity", "error"); len(ps) != 1 || code != int(core.CodeValidation) {
-		t.Errorf("lint --code repeat-fork --severity error = %v (exit %d), want the one error and exit 2", ps, code)
+	if ps, code := forkFindings(t, "--severity", "error"); len(ps) != 1 || code != int(core.CodeUnhealthy) {
+		t.Errorf("lint --code repeat-fork --severity error = %v (exit %d), want the one error and exit 1", ps, code)
 	}
 	if ps, code := forkFindings(t, "--exclude-code", "repeat-fork"); len(ps) != 0 || code != int(core.CodeOK) {
 		t.Errorf("lint --exclude-code repeat-fork = %v (exit %d), want nothing and exit 0", ps, code)
@@ -546,8 +546,8 @@ func TestSetRepeatRefusesTwoRowsOfOneSeriesInOneWrite(t *testing.T) {
 		name string
 		args func(pred, next string) []string
 	}{
-		{"predecessor first, closing", func(p, n string) []string { return []string{"set", p, n, "--repeat", "weekly", "-s", "done"} }},
-		{"occurrence first, closing", func(p, n string) []string { return []string{"set", n, p, "--repeat", "weekly", "-s", "done"} }},
+		{"predecessor first, closing", func(p, n string) []string { return []string{"set", p, n, "--repeat", "weekly", "--lane", "done"} }},
+		{"occurrence first, closing", func(p, n string) []string { return []string{"set", n, p, "--repeat", "weekly", "--lane", "done"} }},
 		{"bound and left open", func(p, n string) []string { return []string{"set", p, n, "--repeat", "weekly"} }},
 		{"a selection applied with --yes", func(string, string) []string {
 			return []string{"set", "-q", "has:due", "--repeat", "weekly", "--yes"}

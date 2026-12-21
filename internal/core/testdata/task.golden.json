@@ -1,7 +1,7 @@
 {
   "id": "t-0001",
   "title": "畝を一本進める <b>&amp;</b> 完了",
-  "status": "in-progress",
+  "lane": "in-progress",
   "priority": 110,
   "value": 4,
   "effort": 2,
@@ -33,10 +33,13 @@
   "created": "2026-06-02T01:02:03Z",
   "updated": "2026-06-21T01:02:03Z",
   "closed": null,
-  "reviewed": "2026-06-20T01:02:03Z",
-  "body": "bodies/t-0001.md",
   "due": "2026-07-01T14:59:59Z",
   "repeat": "FREQ=WEEKLY;BYDAY=MO",
   "repeat_anchor": "2026-07-01T14:59:59Z",
-  "anchor": "e-k3m9p"
+  "follows": "e-k3m9p",
+  "assignee_repo": "akira-toriyama/projects",
+  "claim": {
+    "by": "thread-7",
+    "until": "2026-06-22T01:02:03Z"
+  }
 }

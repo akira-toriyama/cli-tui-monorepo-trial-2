@@ -24,12 +24,12 @@ type revisitRow struct {
 	Revisit []struct {
 		Code   string `json:"code"`
 		Detail string `json:"detail"`
-	} `json:"revisit"`
+	} `json:"signals"`
 }
 
 func TestCLIRevisitJSONReasons(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "needs estimates", "-s", "ready") // fresh, no value/effort
+	id := addTask(t, "needs estimates", "--lane", "ready") // fresh, no value/effort
 
 	out, code := run(t, "--json", "revisit")
 	if code != 0 {
@@ -53,7 +53,7 @@ func TestCLIRevisitJSONReasons(t *testing.T) {
 		codes[r.Code] = true
 	}
 	if !codes[core.RevisitValueUnset] || !codes[core.RevisitEffortUnset] {
-		t.Errorf("expected value_unset + effort_unset, got %+v", got.Revisit)
+		t.Errorf("expected value-unset + effort-unset, got %+v", got.Revisit)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestCLIRevisitEmptyExit0(t *testing.T) {
 
 func TestCLIRevisitStaleDaysFlagParses(t *testing.T) {
 	initStore(t)
-	addTask(t, "estimated", "-s", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
+	addTask(t, "estimated", "--lane", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
 	// estimated + repo-attached + fresh + no deps + stale disabled -> nothing surfaces.
 	out, code := run(t, "--json", "revisit", "--stale-days", "0")
 	if code != 0 {
@@ -85,7 +85,7 @@ func TestCLIRevisitStaleDaysFlagParses(t *testing.T) {
 
 func TestCLIRevisitNDJSON(t *testing.T) {
 	initStore(t)
-	id := addTask(t, "needs estimates", "-s", "ready")
+	id := addTask(t, "needs estimates", "--lane", "ready")
 
 	out, code := run(t, "--ndjson", "revisit")
 	if code != 0 {
@@ -138,7 +138,7 @@ func TestCLIRevisitConfigStaleDaysDefault(t *testing.T) {
 	st := fsstore.New(fdir, cfg.Lanes, cfg.IDPrefix, cfg.EpicIDPrefix, cfg.IDWidth)
 	aged := app.NewWithStore(st, cfg, pastClock{t: time.Now().AddDate(0, 0, -30)})
 	v, e := 3, 2
-	old, err := aged.Add("aged task", app.AddOpts{Status: "ready", Value: &v, Effort: &e, Repos: []string{"o/r"}})
+	old, err := aged.Add("aged task", app.AddOpts{Lane: "ready", Value: &v, Effort: &e, Repos: []string{"o/r"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,21 +155,21 @@ func TestCLIRevisitConfigStaleDaysDefault(t *testing.T) {
 // TestCLIRevisitHumanRowsEndWithSignals pins the human table's trailer: every
 // row ends `← code: detail` (several signals joined by `; `), the same reasons
 // --json attaches. The row is still ONE line per task, so `revisit | grep <id>`
-// yields the signal with it. Seven drill runs in a row read a bare `dep_done`
+// yields the signal with it. Seven drill runs in a row read a bare `dep-done`
 // row as "every dep is done" and reached for --json to learn it meant one dep;
 // the row now names that dep.
 func TestCLIRevisitHumanRowsEndWithSignals(t *testing.T) {
 	initStore(t)
-	gate := addTask(t, "gate", "-s", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
-	other := addTask(t, "still open", "-s", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
-	waits := addTask(t, "waits on gate and other", "-s", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
-	if _, code := run(t, "dep", waits, gate, other); code != 0 {
+	gate := addTask(t, "gate", "--lane", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
+	other := addTask(t, "still open", "--lane", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
+	waits := addTask(t, "waits on gate and other", "--lane", "ready", "--value", "3", "--effort", "2", "-r", "o/r")
+	if _, code := run(t, "set", waits, "--add-dep", gate, "--add-dep", other); code != 0 {
 		t.Fatalf("dep exit = %d", code)
 	}
 	if _, code := run(t, "done", gate); code != 0 {
 		t.Fatalf("done exit = %d", code)
 	}
-	unest := addTask(t, "needs estimates", "-s", "ready", "-r", "o/r")
+	unest := addTask(t, "needs estimates", "--lane", "ready", "-r", "o/r")
 
 	out, code := run(t, "revisit")
 	if code != 0 {
@@ -188,10 +188,10 @@ func TestCLIRevisitHumanRowsEndWithSignals(t *testing.T) {
 		}
 		return hits[0]
 	}
-	if row, want := rowOf(waits), "  ← dep_done: dep "+gate+" is done"; !strings.HasSuffix(row, want) {
-		t.Errorf("dep_done row should end %q (naming the ONE done dep), got:\n%s", want, row)
+	if row, want := rowOf(waits), "  ← dep-done: dep "+gate+" is done"; !strings.HasSuffix(row, want) {
+		t.Errorf("dep-done row should end %q (naming the ONE done dep), got:\n%s", want, row)
 	}
-	if row, want := rowOf(unest), "  ← value_unset: value estimate missing; effort_unset: effort estimate missing"; !strings.HasSuffix(row, want) {
+	if row, want := rowOf(unest), "  ← value-unset: value estimate missing; effort-unset: effort estimate missing"; !strings.HasSuffix(row, want) {
 		t.Errorf("multi-signal row should end %q, got:\n%s", want, row)
 	}
 	if strings.Contains(out, other) {
@@ -212,13 +212,13 @@ func TestCLIRevisitReadsWatchLanesFromConfig(t *testing.T) {
 	}
 	st := fsstore.New(fdir, cfg.Lanes, cfg.IDPrefix, cfg.EpicIDPrefix, cfg.IDWidth)
 	aged := app.NewWithStore(st, cfg, pastClock{t: time.Now().AddDate(0, 0, -45)})
-	old, err := aged.Add("check once the upstream fix ships", app.AddOpts{Status: "waiting", Repos: []string{"o/r"}})
+	old, err := aged.Add("check once the upstream fix ships", app.AddOpts{Lane: "waiting", Repos: []string{"o/r"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	surfaces := func() (listed bool, briefLine string) {
 		t.Helper()
-		out, code := run(t, "--json", "revisit", "-r", "")
+		out, code := run(t, "--json", "revisit", "--all-repos")
 		if code != 0 {
 			t.Fatalf("revisit exit = %d:\n%s", code, out)
 		}
@@ -235,7 +235,7 @@ func TestCLIRevisitReadsWatchLanesFromConfig(t *testing.T) {
 			}
 			listed = true
 		}
-		out, code = run(t, "brief", "-r", "")
+		out, code = run(t, "brief", "--all-repos")
 		if code != 0 {
 			t.Fatalf("brief exit = %d:\n%s", code, out)
 		}
@@ -246,7 +246,7 @@ func TestCLIRevisitReadsWatchLanesFromConfig(t *testing.T) {
 		}
 		// The JSON agrees with the line: the id is in revisit.stale exactly
 		// when the row is listed.
-		out, code = run(t, "--json", "brief", "-r", "")
+		out, code = run(t, "--json", "brief", "--all-repos")
 		if code != 0 {
 			t.Fatalf("brief --json exit = %d:\n%s", code, out)
 		}

@@ -2,12 +2,14 @@
 # pre-push board hook: gate — refuse to publish a board with lint ERRORS.
 #
 # `furrow lint` exit codes ARE the policy:
-#   2   -> board has ERRORS (missing body, duplicate/misnamed shard, dep cycle,
-#          missing required label, ...): BLOCK the push.
+#   1   -> lint ran and the board has ERRORS (kind lint-errors: missing body,
+#          duplicate/misnamed shard, dep cycle, ...):
+#          BLOCK the push.
 #   0   -> clean, or warnings only: allow (warnings are surfaced non-blockingly
 #          by the post-merge / post-rewrite hooks, not here).
-#   3+  -> furrow could NOT evaluate the board (its schema is newer than this
-#          binary, or an IO error): an environment problem, not broken board
+#   2+  -> furrow could NOT evaluate the board (2: its layout is older than
+#          this binary and wants `furrow upgrade`; 3+: its layout is newer, or
+#          an IO error): a version or environment problem, not broken board
 #          content — surface it but DO NOT block. Blocking here would wedge every
 #          push (even branches that never touch .furrow/) over a version skew.
 #
@@ -24,18 +26,20 @@
 command -v furrow >/dev/null 2>&1 || exit 0
 [ -d .furrow ] || exit 0
 
-# due-overdue is excluded from the GATE, and only from the gate. It is the one
-# lint error that appears on its own — nobody edits the board, a promised instant
-# passes, and a push that has nothing to do with that task is refused (including
-# the push inside `furrow sync`, so the board stops publishing). A gate must fail
-# on what THIS push did; a date is state, not an integrity breach. It is still an
-# error everywhere it is REPORTED — `furrow brief` leads with it, `furrow lint`
-# by hand names it, and a scheduled board-lint turns it into a task on the day.
+# due-overdue is excluded from the GATE, and only from the gate. It ships as a
+# warning, which never blocks; the exclusion is for the board that raised it to
+# an error ([lint.severity]) so a scheduled lint goes red. There it is the one
+# error that appears on its own — nobody edits the board, a promised instant
+# passes, and a push that has nothing to do with that task would be refused
+# (including the push inside `furrow sync`, so the board stops publishing). A
+# gate must fail on what THIS push did; a date is state, not an integrity breach.
+# It keeps its level everywhere it is REPORTED — `furrow brief` leads with it,
+# `furrow lint` by hand names it, and a scheduled board-lint goes red on the day.
 #
 # `report=$(...)` sets $? to furrow lint's exit status (POSIX); capture both.
 report="$(furrow lint --exclude-code due-overdue 2>&1)"
 rc=$?
-if [ "$rc" -eq 2 ]; then
+if [ "$rc" -eq 1 ]; then
 	printf '%s\n' "$report" >&2
 	echo "pre-push: furrow lint found errors — refusing to publish a broken board." >&2
 	echo "          fix them, or bypass in an emergency with: git push --no-verify" >&2

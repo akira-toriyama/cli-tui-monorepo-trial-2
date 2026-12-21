@@ -36,7 +36,7 @@ func (idx *Index) tasksByID() map[string]*Task {
 
 // Add appends a task. The caller is responsible for a unique id (NextID only
 // draws one; the app's mint checks it against the board and archive/); Add
-// does not check, so migrate can bulk-load.
+// does not check.
 func (idx *Index) Add(t Task) {
 	idx.Tasks = append(idx.Tasks, t)
 }
@@ -92,7 +92,7 @@ func (idx *Index) SeenStems() []string {
 func (idx *Index) NextPriority(lane string, base, step int) int {
 	max := -1
 	for _, t := range idx.Tasks {
-		if t.Status == lane && t.Priority > max {
+		if t.Lane == lane && t.Priority > max {
 			max = t.Priority
 		}
 	}
@@ -109,7 +109,7 @@ func (idx *Index) PriorityPeers(lane string, priority int, except string) []stri
 	var peers []string
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if t.Status == lane && t.Priority == priority && t.ID != except {
+		if t.Lane == lane && t.Priority == priority && t.ID != except {
 			peers = append(peers, t.ID)
 		}
 	}
@@ -121,8 +121,8 @@ func (idx *Index) PriorityPeers(lane string, priority int, except string) []stri
 // the machine-readable receipt for "inserting here had to renumber the lane".
 type PriorityChange struct {
 	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
+	From int    `json:"from_priority"`
+	To   int    `json:"to_priority"`
 }
 
 // PlanRelativePriority computes the priority that places task id immediately
@@ -152,8 +152,8 @@ func (idx *Index) PlanRelativePriority(id, ref string, before bool, base, step i
 	if ri < 0 {
 		return 0, nil, NotFound(ref)
 	}
-	if rt.Status != t.Status {
-		return 0, nil, Validationf(id, "relative target %s is in lane %q, not %s's lane %q — relative order only exists within one lane", ref, rt.Status, id, t.Status)
+	if rt.Lane != t.Lane {
+		return 0, nil, Validationf(id, "relative target %s is in lane %q, not %s's lane %q — relative order only exists within one lane", ref, rt.Lane, id, t.Lane)
 	}
 
 	// The lane's current display order, with id itself excluded: it is being
@@ -165,7 +165,7 @@ func (idx *Index) PlanRelativePriority(id, ref string, before bool, base, step i
 	var lane []slot
 	for j := range idx.Tasks {
 		tt := &idx.Tasks[j]
-		if tt.Status == t.Status && tt.ID != id {
+		if tt.Lane == t.Lane && tt.ID != id {
 			lane = append(lane, slot{tt.ID, tt.Priority})
 		}
 	}
@@ -237,7 +237,7 @@ func (idx *Index) PlanRelativePriority(id, ref string, before bool, base, step i
 // lane, which lives in app because the lane vocabulary is config. A task can be
 // Actionable here and still, correctly, never appear in `next`.
 func (idx *Index) Actionable(t *Task, terminal map[string]bool, doneIDs map[string]bool) bool {
-	if terminal[t.Status] {
+	if terminal[t.Lane] {
 		return false
 	}
 	for _, dep := range t.Deps {
@@ -253,9 +253,7 @@ func (idx *Index) Actionable(t *Task, terminal map[string]bool, doneIDs map[stri
 
 // Dependents returns the tasks that depend on id — those naming id in their
 // Deps — in index (canonical) order. It is the reverse of the Deps edge: id
-// "blocks" each returned task. This is the shared reverse-deps helper the CLI's
-// `dep --list` and future TUI dep views read (so the relation is computed in one
-// place). An unknown id simply has no dependents (never panics).
+// "blocks" each returned task. It is what `show`'s blocks reads. An unknown id simply has no dependents (never panics).
 func (idx *Index) Dependents(id string) []Task {
 	var out []Task
 	for i := range idx.Tasks {

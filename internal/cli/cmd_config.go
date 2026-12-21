@@ -18,10 +18,10 @@ func newConfigCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Inspect and write furrow's config files (board rules and central boards)",
 		Long: "Manage furrow's two config files: the resolved board's .furrow/config.toml\n" +
-			"(lanes, next, aliases — the rules every command reads) and\n" +
+			"(lanes, next, lint — the rules every command reads) and\n" +
 			"~/.config/furrow/config.toml (the per-machine file: the [[board]] entries\n" +
-			"that say which central board backs the repos under your tree, and the\n" +
-			"[session] write-guard mode). `config set` writes one key of either\n" +
+			"that say which central board backs the repos under your tree).\n" +
+			"`config set` writes one key of either\n" +
 			"surgically; `config init` writes the user-level template; `config path`\n" +
 			"prints where the user-level file lives.",
 		// `furrow config` alone prints help (exit 0); an unknown subcommand
@@ -52,12 +52,10 @@ func newConfigSetCmd() *cobra.Command {
 		Long: "Write one key surgically (comments, ordering, and every other byte survive).\n" +
 			"The default target is the RESOLVED BOARD's .furrow/config.toml — the same\n" +
 			"board every other command operates on; --user targets\n" +
-			"~/.config/furrow/config.toml instead: its own [session] keys\n" +
-			"(session.guard refuse|warn|off, session.busy_seconds), or a key of one\n" +
-			"[[board]] entry (--board <ref> picks the entry by path or scope — exact,\n" +
-			"else unique substring, candidates on a miss; omit it when one entry\n" +
-			"exists; never beside a [session] key).\n\n" +
-			"<key> is dotted (lanes.default, next.lanes, alias.<name>; bare for a\n" +
+			"~/.config/furrow/config.toml instead: a key of one [[board]] entry\n" +
+			"(--board <ref> picks the entry by path or scope — exact, else unique\n" +
+			"substring, candidates on a miss; omit it when one entry exists).\n\n" +
+			"<key> is dotted (lanes.default, next.lanes, lint.severity.<code>; bare for a\n" +
 			"top-level key like mode). A list value is comma-split\n" +
 			"(next.lanes ready,in-progress). The writer is STRICT where the reader is\n" +
 			"lenient: an unknown key is exit 2 with the vocabulary in candidates, and a\n" +
@@ -89,9 +87,7 @@ func newConfigSetCmd() *cobra.Command {
 			"series are read per machine again.",
 		Example: "  furrow config set lanes.default ready\n" +
 			"  furrow config set next.lanes ready,in-progress\n" +
-			"  furrow config set alias.triage \"ls -s inbox\"\n" +
-			"  furrow config set --user --board projects autocommit true\n" +
-			"  furrow config set --user session.guard warn",
+			"  furrow config set --user --board projects autocommit true",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if board != "" && !user {
@@ -102,13 +98,6 @@ func newConfigSetCmd() *cobra.Command {
 			if user {
 				edit, err = app.ConfigSetUser(board, args[0], args[1])
 			} else {
-				// An alias named after a builtin is inert (expansion checks
-				// builtins first) and lint warns alias-shadow about it: the
-				// strict writer refuses what the reader would ignore. The
-				// command set is this layer's, so the check lives here.
-				if name, ok := strings.CutPrefix(args[0], "alias."); ok && isBuiltinCommand(cmd.Root(), name) {
-					return core.Validationf("config", "alias %q would shadow the builtin command of that name and never run (the builtin wins) — refused, nothing written; pick another name", name)
-				}
 				var a *app.App
 				if a, err = openApp(); err != nil {
 					return err
@@ -133,8 +122,9 @@ func newConfigSetCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&user, "user", false, "target the user-level config ([session] keys, or a [[board]] entry with --board) instead of the board's config.toml")
+	cmd.Flags().BoolVar(&user, "user", false, "target the user-level config (a [[board]] entry; --board picks it) instead of the board's config.toml")
 	cmd.Flags().StringVar(&board, "board", "", "which [[board]] entry to edit (path or scope; exact, else unique substring) — requires --user")
+	hintDashText(cmd, 1, "a value starting with '-' needs a `--` separator: furrow config set -- <key> <value>")
 	return cmd
 }
 
@@ -175,26 +165,40 @@ func newConfigInitCmd() *cobra.Command {
 		Long: "Create ~/.config/furrow/config.toml. Run inside a board it fills the board\n" +
 			"path (nearest .furrow) and scope (that board repo's parent) in for you;\n" +
 			"--path/--scope override, and elsewhere it writes a placeholder to edit. It\n" +
-			"never overwrites an existing config.",
+			"never overwrites an existing config.\n\n" +
+			"The output names the path and scopes it wrote (`store` and `scopes` in\n" +
+			"--json). They make that board the central board of every directory under\n" +
+			"the scopes that has no .furrow or pointer of its own — inside a repo-local\n" +
+			"board, its sibling checkouts — and a stderr note says so. A repo-local\n" +
+			"board needs no user config at all.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return core.Internalf("", "getwd: %v", err)
 			}
-			p, derived, err := app.InitGlobalConfig(cwd, pathFlag, scopeFlags)
+			w, err := app.InitGlobalConfig(cwd, pathFlag, scopeFlags)
 			if err != nil {
 				return err
 			}
+			// Said in both modes: the file now answers for directories this
+			// command was not run in.
+			if len(w.Scopes) > 0 {
+				stderrNote(fmt.Sprintf("every directory under %s with no .furrow or pointer of its own now resolves to the board at %s", strings.Join(w.Scopes, ", "), w.Store))
+			}
 			if jsonMode() {
-				emitObject(map[string]any{"path": p, "derived": derived})
+				emitObject(w)
 				return nil
 			}
-			if derived {
-				fmt.Fprintf(out, "wrote %s (board filled in from context — review it)\n", p)
-			} else {
-				fmt.Fprintf(out, "wrote %s (placeholder — set the board path and scopes)\n", p)
+			if !w.Derived {
+				fmt.Fprintf(out, "wrote %s (placeholder — set the board path and scopes)\n", w.Path)
+				return nil
 			}
+			scopes := "(placeholder — set them)"
+			if len(w.Scopes) > 0 {
+				scopes = strings.Join(w.Scopes, ", ")
+			}
+			fmt.Fprintf(out, "wrote %s (board filled in from context — review it)\n  path:   %s\n  scopes: %s\n", w.Path, w.Store, scopes)
 			return nil
 		},
 	}

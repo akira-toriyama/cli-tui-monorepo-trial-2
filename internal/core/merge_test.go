@@ -16,9 +16,9 @@ func mergeFixture(t *testing.T) (base, bot, session []byte, t0 time.Time) {
 	t.Helper()
 	t0 = time.Date(2026, 10, 5, 4, 47, 0, 0, time.UTC)
 	task := func(mut func(*Task)) []byte {
-		tk := &Task{ID: "t-kbjr", Title: "shared", Status: "in-progress", Priority: 10,
+		tk := &Task{ID: "t-kbjr", Title: "shared", Lane: "in-progress", Priority: 10,
 			Checklist: []ChecklistItem{{Text: "step", Done: false}},
-			Created:   t0, Updated: t0, Body: "bodies/t-kbjr.md"}
+			Created:   t0, Updated: t0}
 		mut(tk)
 		data, err := MarshalTask(tk)
 		if err != nil {
@@ -29,7 +29,7 @@ func mergeFixture(t *testing.T) (base, bot, session []byte, t0 time.Time) {
 	base = task(func(*Task) {})
 	bot = task(func(tk *Task) {
 		closed := t0.Add(41 * time.Second)
-		tk.Status, tk.Closed, tk.Updated = "done", &closed, closed
+		tk.Lane, tk.Closed, tk.Updated = "done", &closed, closed
 	})
 	session = task(func(tk *Task) {
 		tk.Checklist[0].Done = true
@@ -59,8 +59,8 @@ func TestMergeShardDisjointFieldsBothLand(t *testing.T) {
 				t.Fatalf("err=%v conflicts=%v", err, conflicts)
 			}
 			tk := mustTask(t, merged)
-			if tk.Status != "done" || tk.Closed == nil || !tk.Closed.Equal(t0.Add(41*time.Second)) {
-				t.Errorf("bot's close lost: status=%q closed=%v", tk.Status, tk.Closed)
+			if tk.Lane != "done" || tk.Closed == nil || !tk.Closed.Equal(t0.Add(41*time.Second)) {
+				t.Errorf("bot's close lost: lane=%q closed=%v", tk.Lane, tk.Closed)
 			}
 			if len(tk.Checklist) != 1 || !tk.Checklist[0].Done {
 				t.Errorf("session's tick lost: %+v", tk.Checklist)
@@ -121,12 +121,12 @@ func TestMergeShardSameFieldDifferentValuesConflicts(t *testing.T) {
 }
 
 // Both sides closed the task (a PR footer's apply and a session's `done`):
-// status agrees, the first close is the close, and the later `updated` wins.
+// lane agrees, the first close is the close, and the later `updated` wins.
 func TestMergeShardDoubleCloseKeepsFirstClose(t *testing.T) {
 	base, _, _, t0 := mergeFixture(t)
 	closeAt := func(at time.Time) []byte {
 		tk := mustTask(t, base)
-		tk.Status, tk.Closed, tk.Updated = "done", &at, at
+		tk.Lane, tk.Closed, tk.Updated = "done", &at, at
 		data, err := MarshalTask(tk)
 		if err != nil {
 			t.Fatal(err)
@@ -153,7 +153,7 @@ func TestMergeShardReopenVersusCloseConflicts(t *testing.T) {
 	base, bot, _, t0 := mergeFixture(t)
 	reopened := func() []byte {
 		tk := mustTask(t, bot)
-		tk.Status, tk.Closed, tk.Updated = "ready", nil, t0.Add(50*time.Second)
+		tk.Lane, tk.Closed, tk.Updated = "ready", nil, t0.Add(50*time.Second)
 		data, err := MarshalTask(tk)
 		if err != nil {
 			t.Fatal(err)
@@ -175,7 +175,7 @@ func TestMergeShardReopenVersusCloseConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Join(conflicts, ",") != "closed" {
-		t.Errorf("conflicts = %v; want [closed] (status changed on one side only, so it merges)", conflicts)
+		t.Errorf("conflicts = %v; want [closed] (lane changed on one side only, so it merges)", conflicts)
 	}
 	_ = base
 }
@@ -239,8 +239,8 @@ func TestMergeShardPreservesUnknownKeys(t *testing.T) {
 	if keys := tk.ExtraKeys(); len(keys) != 1 || keys[0] != "blocked" {
 		t.Errorf("unknown key dropped by the merge: extras=%v\n%s", keys, merged)
 	}
-	if tk.Status != "done" {
-		t.Errorf("the known-field merge must still happen beside the unknown key: status=%q", tk.Status)
+	if tk.Lane != "done" {
+		t.Errorf("the known-field merge must still happen beside the unknown key: lane=%q", tk.Lane)
 	}
 }
 
@@ -272,101 +272,90 @@ func TestMergeShardWithoutBase(t *testing.T) {
 	// updated resolves by clock, and `closed` — null on the session's side, a
 	// stamp on the bot's — is set on one side only; every other differing key
 	// is a conflict.
-	if strings.Join(conflicts, ",") != "checklist,status" {
-		t.Errorf("conflicts = %v; want [checklist status]", conflicts)
+	if strings.Join(conflicts, ",") != "checklist,lane" {
+		t.Errorf("conflicts = %v; want [checklist lane]", conflicts)
 	}
 }
 
-// Two clones whose FIRST act on the same repo was a review each — one human,
-// one agent — both create the record: each side's shard has one stamp and the
-// other at null. Null is "never reviewed here", not a change, so the merge
-// carries both stamps; refusing it wedged both clones for good, since `review`
-// can only press "now" and neither side could take the other's value.
+// Two clones that each wrote the same new shard — no common ancestor — and
+// each set a field the other left unset: one closed the epic (`closed` is an
+// explicit null on the other side), one gave it an anchor day (an omitted key
+// on the other side). Null and absent are "not set here", not a change, so
+// the merge carries both; against a literally empty base every such pair read
+// as two different changes and the two clones could never sync again.
 func TestMergeShardWithoutBaseTreatsNullAsUnset(t *testing.T) {
 	t0 := time.Date(2026, 10, 5, 4, 47, 0, 0, time.UTC)
-	record := func(mut func(*RepoRecord)) []byte {
-		r := &RepoRecord{Repo: "me/z"}
-		mut(r)
-		data, err := MarshalRepo(r)
+	box := func(mut func(*Epic)) []byte {
+		e := &Epic{ID: "e-k3m9", Title: "epic", Created: t0, Updated: t0}
+		mut(e)
+		data, err := MarshalEpic(e)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
 	}
-	human, agent := t0, t0.Add(time.Second)
-	byHuman := record(func(r *RepoRecord) { r.LastReviewed = &human })
-	byAgent := record(func(r *RepoRecord) { r.LastAgentReviewed = &agent })
-	for name, sides := range map[string][2][]byte{"human then agent": {byHuman, byAgent}, "agent then human": {byAgent, byHuman}} {
-		merged, conflicts, err := MergeShard(ShardRepo, nil, sides[0], sides[1])
+	closedAt := t0.Add(time.Second)
+	closed := box(func(e *Epic) { e.Closed = &closedAt })
+	anchored := box(func(e *Epic) { e.Anchor = "2026-11-01" })
+	for name, sides := range map[string][2][]byte{"closed then anchored": {closed, anchored}, "anchored then closed": {anchored, closed}} {
+		merged, conflicts, err := MergeShard(ShardEpic, nil, sides[0], sides[1])
 		if err != nil || len(conflicts) > 0 {
 			t.Fatalf("%s: err=%v conflicts=%v; want a clean merge", name, err, conflicts)
 		}
-		r, err := UnmarshalRepo(merged)
+		e, err := UnmarshalEpic(merged)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.LastReviewed == nil || !r.LastReviewed.Equal(human) || r.LastAgentReviewed == nil || !r.LastAgentReviewed.Equal(agent) {
-			t.Errorf("%s: merged record = %s; want both stamps", name, merged)
+		if e.Closed == nil || !e.Closed.Equal(closedAt) || e.Anchor != "2026-11-01" {
+			t.Errorf("%s: merged epic = %s; want both fields", name, merged)
 		}
 	}
 }
 
-// A review stamp both sides pressed is a clock, like `updated`: the later
-// review wins, on a task, a box and a repo record alike. Against a stamp a
-// side left at null (the base's value) the pressed side simply lands.
-func TestMergeShardReviewStampsResolveByClock(t *testing.T) {
-	t0 := time.Date(2026, 10, 5, 4, 47, 0, 0, time.UTC)
-	t1, t2 := t0.Add(41*time.Second), t0.Add(42*time.Second)
-	task := func(reviewed *time.Time) []byte {
-		data, err := MarshalTask(&Task{ID: "t-rev", Title: "shared", Status: "ready", Priority: 10, Created: t0, Updated: t0, Body: "bodies/t-rev.md", Reviewed: reviewed})
+// An epic two clones each activated merges to one active epic whose `activated`
+// is the later of the two instants: the field says when the epic was LAST
+// activated, so the later activation is the truth, as with `updated`. Without
+// the rule every such pair stopped the sync on `activated` — the same
+// command, typed twice. An activation on one side and an unrelated edit on
+// the other land together.
+func TestMergeShardActivatedIsTheLaterActivation(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	t1, t2 := t0.Add(time.Minute), t0.Add(2*time.Minute)
+	epic := func(mut func(*Epic)) []byte {
+		e := &Epic{ID: "e-act", Title: "epic", Repos: []string{"me/r"}, Created: t0, Updated: t0}
+		if mut != nil {
+			mut(e)
+		}
+		data, err := MarshalEpic(e)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
 	}
-	epic := func(reviewed *time.Time) []byte {
-		data, err := MarshalEpic(&Epic{ID: "e-rev", Title: "box", Created: t0, Updated: t0, Reviewed: reviewed})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	repo := func(human, agent *time.Time) []byte {
-		data, err := MarshalRepo(&RepoRecord{Repo: "me/z", LastReviewed: human, LastAgentReviewed: agent})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	stampOf := func(kind ShardKind, data []byte, key string) time.Time {
-		t.Helper()
-		m, err := rawObject(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ts, ok := timestampValue(m[key])
-		if !ok {
-			t.Fatalf("%s is not a stamp in %s", key, data)
-		}
-		return ts
+	activated := func(at time.Time) func(*Epic) {
+		return func(e *Epic) { e.Active, e.Activated, e.Updated = true, &at, at }
 	}
 	for name, c := range map[string]struct {
-		kind               ShardKind
 		base, ours, theirs []byte
-		key                string
+		want               time.Time
+		title              string
 	}{
-		"task":         {ShardTask, task(nil), task(&t1), task(&t2), "reviewed"},
-		"epic":         {ShardEpic, epic(nil), epic(&t2), epic(&t1), "reviewed"},
-		"repo human":   {ShardRepo, repo(nil, nil), repo(&t1, nil), repo(&t2, nil), "last_reviewed"},
-		"repo agent":   {ShardRepo, repo(&t0, nil), repo(&t0, &t2), repo(&t0, &t1), "last_agent_reviewed"},
-		"task vs null": {ShardTask, task(nil), task(nil), task(&t2), "reviewed"},
+		"both activate an epic never opened": {epic(nil), epic(activated(t1)), epic(activated(t2)), t2, "epic"},
+		"the later one is ours":              {epic(nil), epic(activated(t2)), epic(activated(t1)), t2, "epic"},
+		"both re-activate":                   {epic(func(e *Epic) { e.Activated = &t0 }), epic(activated(t2)), epic(activated(t1)), t2, "epic"},
+		"an activation and a retitle": {epic(nil), epic(activated(t1)),
+			epic(func(e *Epic) { e.Title, e.Updated = "renamed", t2 }), t1, "renamed"},
 	} {
-		merged, conflicts, err := MergeShard(c.kind, c.base, c.ours, c.theirs)
+		merged, conflicts, err := MergeShard(ShardEpic, c.base, c.ours, c.theirs)
 		if err != nil || len(conflicts) > 0 {
-			t.Fatalf("%s: err=%v conflicts=%v; want the later review", name, err, conflicts)
+			t.Fatalf("%s: err=%v conflicts=%v; want a clean merge", name, err, conflicts)
 		}
-		if got := stampOf(c.kind, merged, c.key); !got.Equal(t2) {
-			t.Errorf("%s: %s = %s; want the later stamp %s", name, c.key, got, t2)
+		e, err := UnmarshalEpic(merged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !e.Active || e.Activated == nil || !e.Activated.Equal(c.want) || e.Title != c.title || !e.Updated.Equal(t2) {
+			t.Errorf("%s: merged = %s; want active, activated %s, title %q, updated %s", name, merged, c.want, c.title, t2)
 		}
 	}
 }
@@ -387,11 +376,11 @@ func TestMergeShardRejectsNonObjects(t *testing.T) {
 	}
 }
 
-// The epic and repo kinds canonicalise through their own marshallers.
-func TestMergeShardEpicAndRepoKinds(t *testing.T) {
+// The epic kind canonicalises through its own marshaller.
+func TestMergeShardEpicKind(t *testing.T) {
 	t0 := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 	epic := func(mut func(*Epic)) []byte {
-		e := &Epic{ID: "e-k3m9", Title: "box", Created: t0, Updated: t0}
+		e := &Epic{ID: "e-k3m9", Title: "epic", Created: t0, Updated: t0}
 		mut(e)
 		data, err := MarshalEpic(e)
 		if err != nil {
@@ -400,7 +389,7 @@ func TestMergeShardEpicAndRepoKinds(t *testing.T) {
 		return data
 	}
 	base := epic(func(*Epic) {})
-	retitled := epic(func(e *Epic) { e.Title, e.Updated = "box!", t0.Add(time.Second) })
+	retitled := epic(func(e *Epic) { e.Title, e.Updated = "epic!", t0.Add(time.Second) })
 	closedAt := t0.Add(2 * time.Second)
 	closed := epic(func(e *Epic) { e.Closed, e.Updated = &closedAt, closedAt })
 	merged, conflicts, err := MergeShard(ShardEpic, base, retitled, closed)
@@ -411,32 +400,8 @@ func TestMergeShardEpicAndRepoKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Title != "box!" || e.Closed == nil || !e.Updated.Equal(closedAt) {
+	if e.Title != "epic!" || e.Closed == nil || !e.Updated.Equal(closedAt) {
 		t.Errorf("epic merge lost a side: %+v", e)
-	}
-
-	repo := func(mut func(*RepoRecord)) []byte {
-		r := &RepoRecord{Repo: "akira-toriyama/furrow"}
-		mut(r)
-		data, err := MarshalRepo(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	rbase := repo(func(*RepoRecord) {})
-	human := repo(func(r *RepoRecord) { at := t0; r.LastReviewed = &at })
-	agent := repo(func(r *RepoRecord) { at := t0.Add(time.Second); r.LastAgentReviewed = &at })
-	rmerged, conflicts, err := MergeShard(ShardRepo, rbase, human, agent)
-	if err != nil || len(conflicts) > 0 {
-		t.Fatalf("err=%v conflicts=%v", err, conflicts)
-	}
-	rr, err := UnmarshalRepo(rmerged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rr.LastReviewed == nil || rr.LastAgentReviewed == nil {
-		t.Errorf("repo merge lost a side: %+v", rr)
 	}
 }
 
@@ -447,8 +412,7 @@ func TestMergeShardNeverMergesACloseOfARepeatingTask(t *testing.T) {
 	t0 := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 	task := func(mut func(*Task)) []byte {
 		due := t0.Add(24 * time.Hour)
-		tk := &Task{ID: "t-rep", Title: "weekly", Status: "inbox", Priority: 10, Created: t0, Updated: t0,
-			Body: "bodies/t-rep.md", Due: &due, Repeat: "FREQ=WEEKLY", RepeatAnchor: &due}
+		tk := &Task{ID: "t-rep", Title: "weekly", Lane: "inbox", Priority: 10, Created: t0, Updated: t0, Due: &due, Repeat: "FREQ=WEEKLY", RepeatAnchor: &due}
 		mut(tk)
 		data, err := MarshalTask(tk)
 		if err != nil {
@@ -459,7 +423,7 @@ func TestMergeShardNeverMergesACloseOfARepeatingTask(t *testing.T) {
 	base := task(func(*Task) {})
 	closeAt := func(at time.Time) []byte {
 		return task(func(tk *Task) {
-			tk.Status, tk.Closed, tk.Updated, tk.Repeat, tk.RepeatAnchor = "done", &at, at, "", nil
+			tk.Lane, tk.Closed, tk.Updated, tk.Repeat, tk.RepeatAnchor = "done", &at, at, "", nil
 		})
 	}
 	snoozed := task(func(tk *Task) { d := t0.Add(48 * time.Hour); tk.Due, tk.Updated = &d, t0.Add(time.Second) })
@@ -471,7 +435,7 @@ func TestMergeShardNeverMergesACloseOfARepeatingTask(t *testing.T) {
 	madeRepeating := task(func(tk *Task) { tk.Updated = t0.Add(time.Second) })
 	closedPlain := task(func(tk *Task) {
 		at := t0.Add(41 * time.Second)
-		tk.Status, tk.Closed, tk.Updated, tk.Repeat, tk.RepeatAnchor = "done", &at, at, "", nil
+		tk.Lane, tk.Closed, tk.Updated, tk.Repeat, tk.RepeatAnchor = "done", &at, at, "", nil
 	})
 	for name, c := range map[string]struct{ base, ours, theirs []byte }{
 		"double close":            {base, closeAt(t0.Add(41 * time.Second)), closeAt(t0.Add(42 * time.Second))},
@@ -510,8 +474,8 @@ func TestMergeShardRejectsEmptyAndIdentitylessSides(t *testing.T) {
 			t.Errorf("MergeShard(base, %q) must fail, got:\n%s", bad, merged)
 		}
 	}
-	if _, _, err := MergeShard(ShardRepo, nil, []byte(`{"repo":""}`), []byte(`{"repo":""}`)); err == nil {
-		t.Error("a repo merge naming no repo must fail")
+	if _, _, err := MergeShard(ShardEpic, nil, []byte(`{"id":""}`), []byte(`{"id":""}`)); err == nil {
+		t.Error("an epic merge naming no id must fail")
 	}
 }
 
@@ -533,5 +497,185 @@ func TestSettleFromTip(t *testing.T) {
 	}
 	if _, ok, _ := SettleFromTip(ours, theirs, []byte(`{"id":"t-1","title":"Gamma"}`), []string{"title"}); ok {
 		t.Fatal("a tip holding a third value must not settle")
+	}
+}
+
+// claimShards is one task as three writers left it: base, then each side's
+// own word about the claim (nil: that side holds none), each stamped in its
+// own second.
+func claimShards(t *testing.T, base, ours, theirs *Claim) (b, o, th []byte) {
+	t.Helper()
+	t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	shard := func(c *Claim, after time.Duration) []byte {
+		tk := &Task{ID: "t-clm1", Title: "claimed", Lane: "in-progress", Priority: 10,
+			Created: t0, Updated: t0.Add(after), Claim: c}
+		data, err := MarshalTask(tk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	return shard(base, 0), shard(ours, time.Minute), shard(theirs, 2*time.Minute)
+}
+
+// Two claims that meet in a merge never conflict — a claim conflict has no
+// remedy, since neither machine can write the other's claim — and the answer
+// is the same whichever side is "ours".
+func TestMergeShardSettlesTwoClaims(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 16, h, 0, 0, 0, time.UTC) }
+	x9, x11 := &Claim{By: "X", Until: at(9)}, &Claim{By: "X", Until: at(11)}
+	y10, y9 := &Claim{By: "Y", Until: at(10)}, &Claim{By: "Y", Until: at(9)}
+	stale := &Claim{By: "Z", Until: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	for name, tc := range map[string]struct {
+		base, a, b, want *Claim
+	}{
+		"two names: the claim taken first":        {nil, x9, y10, x9},
+		"two names over a lapsed one":             {stale, y10, x9, x9},
+		"two names, one instant: the lesser name": {nil, x9, y9, x9},
+		"one name twice: the later deadline":      {x9, x11, &Claim{By: "X", Until: at(10)}, x11},
+		"a release meets a claim: the claim":      {x9, nil, y10, y10},
+		"a release meets a renewal: the claim":    {x9, nil, x11, x11},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, a, b := claimShards(t, tc.base, tc.a, tc.b)
+			for dir, sides := range map[string][2][]byte{"a is ours": {a, b}, "b is ours": {b, a}} {
+				merged, conflicts, err := MergeShard(ShardTask, base, sides[0], sides[1])
+				if err != nil || len(conflicts) > 0 {
+					t.Fatalf("%s: err=%v conflicts=%v", dir, err, conflicts)
+				}
+				got := mustTask(t, merged).Claim
+				if got == nil || got.By != tc.want.By || !got.Until.Equal(tc.want.Until) {
+					t.Errorf("%s: merged claim = %+v, want %+v", dir, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The claim is one value: a merge never pairs one side's holder with the
+// other side's deadline.
+func TestMergeShardNeverSplitsAClaim(t *testing.T) {
+	x := &Claim{By: "X", Until: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
+	y := &Claim{By: "Y", Until: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
+	base, ours, theirs := claimShards(t, nil, x, y)
+	merged, _, err := MergeShard(ShardTask, base, ours, theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustTask(t, merged).Claim
+	if got == nil || (*got != *x && *got != *y) {
+		t.Errorf("merged claim = %+v, want all of one side's", got)
+	}
+}
+
+// A `claim` that is not a claim (a hand edit) is a conflict like any other
+// field: there is no rule that could pick between it and a real one.
+func TestMergeShardConflictsOnAMalformedClaim(t *testing.T) {
+	x := &Claim{By: "X", Until: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
+	y := &Claim{By: "Y", Until: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
+	base, ours, theirs := claimShards(t, nil, x, y)
+	for name, bad := range map[string]string{
+		"a string":    `"claim": "Y"`,
+		"no deadline": `"claim": {"by": "Y"}`,
+		"no holder":   `"claim": {"by": "", "until": "2026-12-16T10:00:00Z"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			obj, err := rawObject(theirs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var patch map[string]json.RawMessage
+			if err := json.Unmarshal([]byte("{"+bad+"}"), &patch); err != nil {
+				t.Fatal(err)
+			}
+			obj["claim"] = patch["claim"]
+			edited, err := json.Marshal(obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for dir, sides := range map[string][2][]byte{"ours": {edited, ours}, "theirs": {ours, edited}} {
+				_, conflicts, err := MergeShard(ShardTask, base, sides[0], sides[1])
+				if err != nil || !slices.Equal(conflicts, []string{"claim"}) {
+					t.Errorf("malformed on %s: err=%v conflicts=%v, want a claim conflict", dir, err, conflicts)
+				}
+			}
+		})
+	}
+}
+
+// The scene the field was shaped for: the holder claims again on one machine
+// while a CI job closes the task on another. Closing does not rewrite the
+// claim, so the two meet in no field — the task is done and the shard still
+// carries the renewed claim.
+func TestMergeShardReclaimAndCloseDoNotMeet(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	shard := func(mut func(*Task)) []byte {
+		tk := &Task{ID: "t-clm1", Title: "claimed", Lane: "in-progress", Priority: 10,
+			Created: t0, Updated: t0, Claim: &Claim{By: "X", Until: t0.Add(ClaimTTL)}}
+		mut(tk)
+		data, err := MarshalTask(tk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	base := shard(func(*Task) {})
+	closedAt, again := t0.Add(time.Hour), t0.Add(2*time.Hour)
+	closed := shard(func(tk *Task) { tk.Lane, tk.Closed, tk.Updated = "done", &closedAt, closedAt })
+	reclaimed := shard(func(tk *Task) { tk.Claim.Until, tk.Updated = again.Add(ClaimTTL), again })
+	for dir, sides := range map[string][2][]byte{"ours=close": {closed, reclaimed}, "ours=claim": {reclaimed, closed}} {
+		merged, conflicts, err := MergeShard(ShardTask, base, sides[0], sides[1])
+		if err != nil || len(conflicts) > 0 {
+			t.Fatalf("%s: err=%v conflicts=%v", dir, err, conflicts)
+		}
+		got := mustTask(t, merged)
+		if got.Lane != "done" || got.Claim == nil || !got.Claim.Until.Equal(again.Add(ClaimTTL)) {
+			t.Errorf("%s: lane=%s claim=%+v, want done with the renewed claim", dir, got.Lane, got.Claim)
+		}
+	}
+}
+
+// MergedClaim is what tells a sync its claim (or release) lost: silent when
+// the local side did not touch the claim or kept its own holder, and naming
+// the kept and the lost claim otherwise.
+func TestMergedClaimReportsOnlyALocalLoss(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 16, h, 0, 0, 0, time.UTC) }
+	x9, x11, y10 := &Claim{By: "X", Until: at(9)}, &Claim{By: "X", Until: at(11)}, &Claim{By: "Y", Until: at(10)}
+	for name, tc := range map[string]struct {
+		base, upstream, local *Claim
+		kept                  string // "" when nothing is reported
+		lost                  *Claim
+	}{
+		"local claim came second":          {nil, x9, y10, "X", y10},
+		"local claim came first":           {nil, y10, x9, "", nil},
+		"local renewal, upstream renewal":  {x9, x11, &Claim{By: "X", Until: at(10)}, "", nil},
+		"local release met a claim":        {x9, y10, nil, "Y", nil},
+		"local did not touch the claim":    {x9, y10, x9, "", nil},
+		"local claim, upstream untouched":  {nil, nil, y10, "", nil},
+		"local release, upstream the same": {x9, nil, nil, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, upstream, local := claimShards(t, tc.base, tc.upstream, tc.local)
+			merged, conflicts, err := MergeShard(ShardTask, base, upstream, local)
+			if err != nil || len(conflicts) > 0 {
+				t.Fatalf("err=%v conflicts=%v", err, conflicts)
+			}
+			got := MergedClaim(base, local, merged)
+			if tc.kept == "" {
+				if got != nil {
+					t.Fatalf("reported %+v, want nothing", got)
+				}
+				return
+			}
+			if got == nil || got.Kept.By != tc.kept {
+				t.Fatalf("reported %+v, want %s's claim kept", got, tc.kept)
+			}
+			if (got.Lost == nil) != (tc.lost == nil) || (got.Lost != nil && *got.Lost != *tc.lost) {
+				t.Errorf("lost = %+v, want %+v", got.Lost, tc.lost)
+			}
+		})
+	}
+	if got := MergedClaim([]byte("not json"), []byte("{}"), []byte("{}")); got != nil {
+		t.Errorf("an unparsable shard reported %+v", got)
 	}
 }

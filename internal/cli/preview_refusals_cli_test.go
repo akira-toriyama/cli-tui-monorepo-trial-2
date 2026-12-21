@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/akira-toriyama/furrow/v10/internal/app"
 	"github.com/akira-toriyama/furrow/v10/internal/core"
@@ -73,31 +72,23 @@ func editShard(t *testing.T, rel string, edit func(map[string]any)) {
 	}
 }
 
-// The eight shapes a preview used to promise and --yes then refused (t-ns53):
-// C1–C3 and C5–C6 refuse rows; C4 (a repo pair resolves against the board,
-// not a row), C7 and C8 refuse the whole write.
+// The shapes a preview used to promise and --yes then refused (t-ns53; the
+// refusals C3 and C5 covered are gone): C1, C2 and C6 refuse rows; C4 (a repo pair
+// resolves against the board, not a row), C7 and C8 refuse the whole write.
 func refusalFixtures() []previewFixture {
 	c6 := func(cmd ...string) func(t *testing.T) ([]string, []string) {
 		return func(t *testing.T) ([]string, []string) {
 			r := addTask(t, "c6 a", "-l", "c6", "--due", "2126-12-10", "--repeat", "weekly")
 			addTask(t, "c6 b", "-l", "c6")
 			editShard(t, filepath.Join("tasks", r+".json"), func(m map[string]any) { delete(m, "due") })
-			return append(cmd, "-l", "c6"), []string{r}
-		}
-	}
-	c5 := func(cmd ...string) func(t *testing.T) ([]string, []string) {
-		return func(t *testing.T) ([]string, []string) {
-			g := addTask(t, "c5 a", "-l", "c5", "-r", "o/glyph")
-			addTask(t, "c5 b", "-l", "c5")
-			armGuard(t, 5*time.Second)
-			return append([]string{cmd[0], "-l", "c5"}, cmd[1:]...), []string{g}
+			return append(cmd, "-q", "label:c6"), []string{r}
 		}
 	}
 	older := func(cmd ...string) func(t *testing.T) ([]string, []string) {
 		return func(t *testing.T) ([]string, []string) {
 			addTask(t, "c8 a", "-l", "c8")
 			editShard(t, "meta.json", func(m map[string]any) { m["schema_version"] = m["schema_version"].(float64) - 1 })
-			return append([]string{cmd[0], "-l", "c8"}, cmd[1:]...), nil
+			return append([]string{cmd[0], "-q", "label:c8"}, cmd[1:]...), nil
 		}
 	}
 	return []previewFixture{
@@ -105,40 +96,31 @@ func refusalFixtures() []previewFixture {
 			a := addTask(t, "c1 a", "-l", "c1", "--due", "2126-12-10")
 			addTask(t, "c1 b", "-l", "c1", "--due", "2126-12-10")
 			mustRun(t, "done", a)
-			return []string{"set", "-l", "c1", "--repeat", "weekly"}, []string{a}
+			return []string{"set", "-q", "label:c1", "--repeat", "weekly"}, []string{a}
 		}},
 		{name: "C2 set a rule that cannot bind", want: "row", build: func(t *testing.T) ([]string, []string) {
 			a := addTask(t, "c2 a", "-l", "c2", "--due", "2126-12-10")
-			return []string{"set", "-l", "c2", "--repeat", "weekly until 2126-12-01"}, []string{a}
-		}},
-		{name: "C3 set --rm-label strips a required last label", want: "row", build: func(t *testing.T) ([]string, []string) {
-			mustRun(t, "config", "set", "labels.required", "true")
-			a := addTask(t, "c3 a", "-l", "c3")
-			addTask(t, "c3 b", "-l", "c3,keep")
-			return []string{"set", "-l", "c3", "--rm-label", "c3"}, []string{a}
+			return []string{"set", "-q", "label:c2", "--repeat", "weekly until 2126-12-01"}, []string{a}
 		}},
 		{name: "C4 set --add-repo that does not resolve", want: "error", kind: core.KindRepoUnknown, candidates: true, build: func(t *testing.T) ([]string, []string) {
 			addTask(t, "c4 a", "-l", "c4", "-r", "o/glyph")
 			addTask(t, "c4 b", "-l", "c4")
-			return []string{"set", "-l", "c4", "--add-repo", "nosuchrepo"}, nil
+			return []string{"set", "-q", "label:c4", "--add-repo", "nosuchrepo"}, nil
 		}},
 		{name: "C4 set --rm-repo that does not resolve", want: "error", kind: core.KindRepoUnknown, candidates: true, build: func(t *testing.T) ([]string, []string) {
 			addTask(t, "c4 a", "-l", "c4", "-r", "o/glyph")
 			addTask(t, "c4 b", "-l", "c4")
-			return []string{"set", "-l", "c4", "--rm-repo", "nosuchrepo"}, nil
+			return []string{"set", "-q", "label:c4", "--rm-repo", "nosuchrepo"}, nil
 		}},
-		{name: "C5 set beside a busy session", want: "row", build: c5("set", "--value", "3")},
-		{name: "C5 done beside a busy session", want: "row", build: c5("done")},
-		{name: "C5 move beside a busy session", want: "row", build: c5("move", "ready")},
 		{name: "C6 done of a repeating row with no due", want: "row", build: c6("done")},
 		{name: "C6 move done of a repeating row with no due", want: "row", build: func(t *testing.T) ([]string, []string) {
 			args, ids := c6("move")(t)
 			return append(args, "done"), ids
 		}},
-		{name: "C6 set -s done of a repeating row with no due", want: "row", build: c6("set", "-s", "done")},
+		{name: "C6 set --lane done of a repeating row with no due", want: "row", build: c6("set", "--lane", "done")},
 		{name: "C7 done --note empty", want: "error", kind: core.KindValidation, build: func(t *testing.T) ([]string, []string) {
 			addTask(t, "c7 a", "-l", "c7")
-			return []string{"done", "-l", "c7", "--note", ""}, nil
+			return []string{"done", "-q", "label:c7", "--note", ""}, nil
 		}},
 		{name: "C8 set on an older board", want: "error", kind: core.KindSchemaUpgradeRequired, build: older("set", "--value", "4")},
 		{name: "C8 done on an older board", want: "error", kind: core.KindSchemaUpgradeRequired, build: older("done")},
@@ -201,26 +183,26 @@ func passFixtures() []previewFixture {
 		return func(t *testing.T) ([]string, []string) {
 			addTask(t, "ok a", "-l", "ok", "--due", "2126-12-10")
 			addTask(t, "ok b", "-l", "ok")
-			return append([]string{cmd[0], "-l", "ok"}, cmd[1:]...), nil
+			return append([]string{cmd[0], "-q", "label:ok"}, cmd[1:]...), nil
 		}
 	}
 	series := func(cmd ...string) func(t *testing.T) ([]string, []string) {
 		return func(t *testing.T) ([]string, []string) {
 			addTask(t, "chore", "-l", "rep", "--due", "2126-12-10", "--repeat", "weekly")
-			return append([]string{cmd[0], "-l", "rep"}, cmd[1:]...), nil
+			return append([]string{cmd[0], "-q", "label:rep"}, cmd[1:]...), nil
 		}
 	}
 	return []previewFixture{
 		{name: "set --value", want: "pass", build: plain("set", "--value", "2")},
 		{name: "set --due-shift", want: "pass", build: func(t *testing.T) ([]string, []string) {
 			addTask(t, "ok a", "-l", "ok", "--due", "2126-12-10")
-			return []string{"set", "-l", "ok", "--due-shift", "+7d"}, nil
+			return []string{"set", "-q", "label:ok", "--due-shift", "+7d"}, nil
 		}},
 		{name: "done", want: "pass", build: plain("done")},
 		{name: "done --note", want: "pass", build: plain("done", "--note", "wrapped")},
 		{name: "move", want: "pass", build: plain("move", "ready")},
 		{name: "done of a series", want: "pass", build: series("done")},
-		{name: "set -s done of a series", want: "pass", build: series("set", "-s", "done")},
+		{name: "set --lane done of a series", want: "pass", build: series("set", "--lane", "done")},
 	}
 }
 
@@ -267,10 +249,10 @@ func TestSetSelectionOptionRefusalIgnoresSize(t *testing.T) {
 	addTask(t, "one", "-l", "one", "-l", "three")
 	addTask(t, "two", "-l", "three")
 	addTask(t, "three", "-l", "three")
-	for _, bad := range [][]string{{"-s", "nope"}, {"-e", "nosuchbox"}, {"--repeat", "every blue moon"}} {
+	for _, bad := range [][]string{{"--lane", "nope"}, {"-e", "nosuchbox"}, {"--repeat", "every blue moon"}} {
 		for _, yes := range [][]string{nil, {"--yes"}} {
-			one, _ := runErr(t, append(append([]string{"set", "-l", "one"}, bad...), yes...)...)
-			three, _ := runErr(t, append(append([]string{"set", "-l", "three"}, bad...), yes...)...)
+			one, _ := runErr(t, append(append([]string{"set", "-q", "label:one"}, bad...), yes...)...)
+			three, _ := runErr(t, append(append([]string{"set", "-q", "label:three"}, bad...), yes...)...)
 			if one == nil || three == nil || one.Code != core.CodeValidation || one.Kind != three.Kind || one.Msg != three.Msg || one.Subject != three.Subject {
 				t.Errorf("%v %v: one row %+v, three rows %+v", bad, yes, one, three)
 			}

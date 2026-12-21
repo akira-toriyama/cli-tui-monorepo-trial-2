@@ -6,17 +6,17 @@ import (
 	"testing"
 )
 
-// Two boxes `next` reads (one active, one pinned) of the same shape — one open
+// Two epics `next` reads (one active, one pinned) of the same shape — one open
 // member, none actionable — differing in the standing declaration. Every read
-// that says "stuck" must agree with revisit about both: the plain box is stuck
+// that says "stuck" must agree with revisit about both: the plain epic is stuck
 // everywhere, the standing one nowhere.
 func TestCLIStandingBoxIsStuckInNoRead(t *testing.T) {
 	initStore(t)
-	plain := addEpic(t, "plain box", "-r", "o/r")
-	addTask(t, "parked member", "-s", "backlog", "-e", plain, "-r", "o/r")
+	plain := addEpic(t, "plain epic", "-r", "o/r")
+	addTask(t, "parked member", "--lane", "backlog", "-e", plain, "-r", "o/r")
 	mustRun(t, "epic", "activate", plain)
-	standing := addEpic(t, "standing box")
-	addTask(t, "awaiting triage", "-s", "backlog", "-e", standing)
+	standing := addEpic(t, "standing epic")
+	addTask(t, "awaiting triage", "--lane", "backlog", "-e", standing)
 	if out, code := run(t, "epic", "set", standing, "--standing", "--pinned"); code != 0 {
 		t.Fatalf("epic set --standing --pinned: exit %d:\n%s", code, out)
 	}
@@ -49,7 +49,7 @@ func TestCLIStandingBoxIsStuckInNoRead(t *testing.T) {
 	var rows []flagged
 	mustJSON(&rows, "epic", "ls")
 	if len(rows) != 2 {
-		t.Fatalf("epic ls: want both boxes, got %+v", rows)
+		t.Fatalf("epic ls: want both epics, got %+v", rows)
 	}
 	for _, r := range rows {
 		check("epic ls", r.ID, r.Stuck)
@@ -60,55 +60,52 @@ func TestCLIStandingBoxIsStuckInNoRead(t *testing.T) {
 		mustJSON(&d, "epic", "show", id)
 		check("epic show", id, d.Stuck)
 
-		var viaShow []flagged
+		var viaShow flagged
 		mustJSON(&viaShow, "show", id)
-		if len(viaShow) != 1 {
-			t.Fatalf("show %s: want one element, got %+v", id, viaShow)
-		}
-		check("show <epic>", id, viaShow[0].Stuck)
+		check("show <epic>", id, viaShow.Stuck)
 	}
 
 	var groups []struct {
-		Epic  *struct{ ID string } `json:"epic"`
-		Stuck *bool                `json:"stuck"`
+		ID    *string `json:"id"`
+		Stuck *bool   `json:"stuck"`
 	}
 	mustJSON(&groups, "ls", "--tree")
 	seen := 0
 	for _, g := range groups {
-		if g.Epic == nil {
+		if g.ID == nil {
 			continue
 		}
 		seen++
-		check("ls --tree", g.Epic.ID, g.Stuck)
+		check("ls --tree", *g.ID, g.Stuck)
 	}
 	if seen != 2 {
-		t.Fatalf("ls --tree: want both boxes' groups, got %d", seen)
+		t.Fatalf("ls --tree: want both epics' groups, got %d", seen)
 	}
 
 	var boxes []flagged
-	mustJSON(&boxes, "revisit", "--boxes")
+	mustJSON(&boxes, "revisit", "--epics")
 	if len(boxes) != 1 || boxes[0].ID != plain {
-		t.Errorf("revisit --boxes: want only %s, got %+v", plain, boxes)
+		t.Errorf("revisit --epics: want only %s, got %+v", plain, boxes)
 	}
 	// brief carries the flag twice: revisit's summary, and the pinned band's
-	// rows (a mandate box is standing + pinned, the shape that showed it).
+	// rows (a mandate epic is standing + pinned, the shape that showed it).
 	var brief struct {
-		Pinned  []flagged `json:"pinned"`
+		Pinned  []flagged `json:"pinned_epics"`
 		Revisit struct {
-			EpicStuck []string `json:"epic_stuck"`
+			EpicStuck []string `json:"epic-stuck"`
 		} `json:"revisit"`
 	}
 	mustJSON(&brief, "brief")
 	if len(brief.Revisit.EpicStuck) != 1 || brief.Revisit.EpicStuck[0] != plain {
-		t.Errorf("brief: revisit.epic_stuck = %v, want only %s", brief.Revisit.EpicStuck, plain)
+		t.Errorf("brief: revisit.epic-stuck = %v, want only %s", brief.Revisit.EpicStuck, plain)
 	}
 	if len(brief.Pinned) != 1 || brief.Pinned[0].ID != standing {
-		t.Fatalf("brief: want the standing box in the pinned band, got %+v", brief.Pinned)
+		t.Fatalf("brief: want the standing epic in the pinned band, got %+v", brief.Pinned)
 	}
 	check("brief pinned", standing, brief.Pinned[0].Stuck)
 
-	// The human renderings: the marker rides the plain box's line and no line
-	// of the standing box's.
+	// The human renderings: the marker rides the plain epic's line and no line
+	// of the standing epic's.
 	for _, args := range [][]string{{"epic", "ls"}, {"ls", "--tree"}} {
 		out, code := run(t, args...)
 		if code != 0 {
@@ -118,9 +115,9 @@ func TestCLIStandingBoxIsStuckInNoRead(t *testing.T) {
 			marked := strings.Contains(line, "⚠ stuck")
 			switch {
 			case strings.Contains(line, plain) && !marked:
-				t.Errorf("%v: the plain box's line lost its marker: %q", args, line)
+				t.Errorf("%v: the plain epic's line lost its marker: %q", args, line)
 			case strings.Contains(line, standing) && marked:
-				t.Errorf("%v: the standing box's line is marked stuck: %q", args, line)
+				t.Errorf("%v: the standing epic's line is marked stuck: %q", args, line)
 			}
 		}
 	}
@@ -136,13 +133,13 @@ func TestCLIStandingBoxIsStuckInNoRead(t *testing.T) {
 }
 
 // The exemption is about the flag, not about explaining an empty read: a
-// standing box that is the active focus hands `next` nothing just the same, so
-// the note that says why still prints — without calling the box stuck.
+// standing epic that is the active focus hands `next` nothing just the same, so
+// the note that says why still prints — without calling the epic stuck.
 func TestCLINextExplainsAnEmptyStandingFocus(t *testing.T) {
 	for _, standing := range []bool{false, true} {
 		initStore(t)
 		box := addEpic(t, "the focus", "-r", "o/r")
-		addTask(t, "not yet ready", "-s", "backlog", "-e", box, "-r", "o/r")
+		addTask(t, "not yet ready", "--lane", "backlog", "-e", box, "-r", "o/r")
 		if standing {
 			mustRun(t, "epic", "set", box, "--standing")
 		}

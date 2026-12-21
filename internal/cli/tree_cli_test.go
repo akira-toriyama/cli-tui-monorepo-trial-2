@@ -8,22 +8,21 @@ import (
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
 
-// groupJSON mirrors `ls --tree --json`: one group per epic, its tasks inside.
+// groupJSON mirrors `ls --tree --json`: one group per epic — the epic's
+// `epic ls` row, its tasks beside it — and `"id": null` for the unfiled group.
 type groupJSON struct {
-	Epic *struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-	} `json:"epic"`
-	Active   bool `json:"active"`
+	ID       *string `json:"id"`
+	Title    string  `json:"title"`
+	Active   bool    `json:"active"`
 	Progress *struct {
-		Done  int `json:"done"`
+		Done  int `json:"finished"`
 		Total int `json:"total"`
 	} `json:"progress"`
 	Stuck bool `json:"stuck"`
 	Tasks []struct {
 		ID         string   `json:"id"`
 		Title      string   `json:"title"`
-		Status     string   `json:"status"`
+		Status     string   `json:"lane"`
 		Actionable bool     `json:"actionable"`
 		BlockedBy  []string `json:"blocked_by"`
 	} `json:"tasks"`
@@ -35,7 +34,7 @@ type groupJSON struct {
 func buildTreeBoard(t *testing.T) (epic, gate, waiter, loose string) {
 	t.Helper()
 	initStore(t)
-	out, code := run(t, "--json", "epic", "add", "the box")
+	out, code := run(t, "--json", "epic", "add", "the epic")
 	if code != 0 {
 		t.Fatalf("epic add: exit %d:\n%s", code, out)
 	}
@@ -46,10 +45,10 @@ func buildTreeBoard(t *testing.T) (epic, gate, waiter, loose string) {
 		t.Fatalf("parse epic: %v\n%s", err, out)
 	}
 	epic = e.ID
-	gate = addTask(t, "the gate", "-e", epic, "-s", "ready")
-	waiter = addTask(t, "waits on the gate", "-e", epic, "-s", "ready")
+	gate = addTask(t, "the gate", "-e", epic, "--lane", "ready")
+	waiter = addTask(t, "waits on the gate", "-e", epic, "--lane", "ready")
 	loose = addTask(t, "unrelated")
-	if _, code := run(t, "dep", waiter, gate); code != 0 {
+	if _, code := run(t, "set", waiter, "--add-dep", gate); code != 0 {
 		t.Fatal("dep")
 	}
 	return epic, gate, waiter, loose
@@ -77,14 +76,14 @@ func TestCLITreeHumanGroupsStarAndBlocker(t *testing.T) {
 	}
 	for _, id := range []string{epic, gate, waiter, loose} {
 		if byID[id] == "" {
-			t.Fatalf("every task and its box must appear (%s missing):\n%s", id, out)
+			t.Fatalf("every task and its epic must appear (%s missing):\n%s", id, out)
 		}
 	}
 	if strings.HasPrefix(byID[epic], "    ") {
 		t.Errorf("the epic heads its group and must not be indented like a member: %q", byID[epic])
 	}
 	if !strings.HasPrefix(byID[gate], "    ") {
-		t.Errorf("a member must be indented under its box: %q", byID[gate])
+		t.Errorf("a member must be indented under its epic: %q", byID[gate])
 	}
 	if !strings.Contains(byID[epic], "(0/2)") {
 		t.Errorf("the group header must carry progress: %q", byID[epic])
@@ -112,7 +111,7 @@ func TestCLITreeHumanGroupsStarAndBlocker(t *testing.T) {
 func TestCLITreeJSONGroupsAndCarriesTheDerivedFacts(t *testing.T) {
 	epic, gate, waiter, _ := buildTreeBoard(t)
 
-	out, code := run(t, "--json", "ls", "--tree", epic)
+	out, code := run(t, "--json", "ls", "--tree", "-e", epic)
 	if code != int(core.CodeOK) {
 		t.Fatalf("exit=%d:\n%s", code, out)
 	}
@@ -120,8 +119,28 @@ func TestCLITreeJSONGroupsAndCarriesTheDerivedFacts(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &groups); err != nil {
 		t.Fatalf("parse: %v\n%s", err, out)
 	}
-	if len(groups) != 1 || groups[0].Epic == nil || groups[0].Epic.ID != epic {
+	if len(groups) != 1 || groups[0].ID == nil || *groups[0].ID != epic || groups[0].Title == "" {
 		t.Fatalf("an epic reference draws just that group: %+v", groups)
+	}
+	// The group IS the epic's `epic ls` row with `tasks` beside it: one epic
+	// shape, and `epic` stays a task's id.
+	var group, row []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &group); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(mustRun(t, "--json", "epic", "ls")), &row); err != nil || len(row) != 1 {
+		t.Fatalf("epic ls: %v %v", err, row)
+	}
+	if _, nested := group[0]["epic"]; nested {
+		t.Errorf("the group must not nest its epic under `epic`:\n%s", out)
+	}
+	for k, v := range row[0] {
+		if string(group[0][k]) != string(v) {
+			t.Errorf("group key %q = %s, want epic ls's %s", k, group[0][k], v)
+		}
+	}
+	if len(group[0]) != len(row[0])+1 {
+		t.Errorf("the group is the epic ls row plus `tasks`, got %d keys beside its %d", len(group[0]), len(row[0]))
 	}
 	if len(groups[0].Tasks) != 2 {
 		t.Fatalf("both members must be in the group: %+v", groups[0].Tasks)
@@ -130,7 +149,7 @@ func TestCLITreeJSONGroupsAndCarriesTheDerivedFacts(t *testing.T) {
 		t.Errorf("the group must carry its roll-up: %+v", groups[0].Progress)
 	}
 	// The embedded core.Task must survive beside the sibling fields — this is the
-	// regression a MarshalJSON on core.Task would cause (it would empty title/status).
+	// regression a MarshalJSON on core.Task would cause (it would empty title/lane).
 	for _, c := range groups[0].Tasks {
 		if c.Title == "" || c.Status == "" {
 			t.Errorf("a node must carry the whole task, not just the derived fields: %+v", c)
@@ -154,14 +173,24 @@ func TestCLITreeJSONGroupsAndCarriesTheDerivedFacts(t *testing.T) {
 		t.Fatalf("exit=%d", code)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 2 { // the box's group, and the unfiled one
+	if len(lines) != 2 { // the epic's group, and the unfiled one
 		t.Fatalf("want one line per group, got %d:\n%s", len(lines), out)
 	}
+	unfiled := 0
 	for _, l := range lines {
-		var g groupJSON
+		var g map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(l), &g); err != nil {
 			t.Errorf("each line must be one compact group: %v", err)
 		}
+		if string(g["id"]) == "null" {
+			unfiled++
+			if len(g) != 2 || g["tasks"] == nil {
+				t.Errorf("the unfiled group is {id: null, tasks}, got %s", l)
+			}
+		}
+	}
+	if unfiled != 1 {
+		t.Errorf("want one unfiled group with `\"id\": null`, got %d:\n%s", unfiled, out)
 	}
 }
 
@@ -169,17 +198,19 @@ func TestCLITreeRootErrors(t *testing.T) {
 	epic, _, _, _ := buildTreeBoard(t)
 
 	// An unknown epic reference is exit 2 with candidates — an empty tree would
-	// read as "this box has nothing in it", which is a different fact.
-	fe, _ := runErr(t, "ls", "--tree", "no-such-box")
+	// read as "this epic has nothing in it", which is a different fact.
+	fe, _ := runErr(t, "ls", "--tree", "-e", "no-such-epic")
 	if fe == nil || fe.Code != core.CodeValidation {
 		t.Errorf("unknown epic reference must be exit 2, got %+v", fe)
 	}
 	if fe != nil && len(fe.Candidates) == 0 {
 		t.Errorf("an unknown epic must carry the board's epic ids as candidates: %+v", fe)
 	}
-	// A positional id without --tree is still bad usage (ls takes no args).
-	if fe, _ := runErr(t, "ls", epic); fe == nil || fe.Code != core.CodeValidation {
-		t.Errorf("a positional id without --tree must be exit 2, got %+v", fe)
+	// A positional id is bad usage with --tree or without (ls takes no args).
+	for _, args := range [][]string{{"ls", epic}, {"ls", "--tree", epic}} {
+		if fe, _ := runErr(t, args...); fe == nil || fe.Code != core.CodeValidation {
+			t.Errorf("%v must be exit 2, got %+v", args, fe)
+		}
 	}
 }
 

@@ -25,12 +25,11 @@ func newDoctorCmd() *cobra.Command {
 			"  - the user-level config parses, and at least one usable [[board]] exists\n" +
 			"    (none = the classic half-set-up machine: furrow and even the board are\n" +
 			"    installed, but every checkout resolves to nothing — exit 2 at the moment\n" +
-			"    of use, naming nothing; doctor names it and hands over the fix)\n" +
+			"    of use, naming nothing; doctor names it and hands over the fix; where\n" +
+			"    cwd resolves by its own .furrow or pointer it needs none — info)\n" +
 			"  - every board is on disk, readable, and on this binary's schema\n" +
 			"    (schema-outdated -> `furrow upgrade`; schema-too-new -> update furrow)\n" +
 			"  - every scope directory exists\n" +
-			"  - the session-guard registry still parses (session-registry-unreadable;\n" +
-			"    skipped when the user config sets [session] guard = \"off\")\n" +
 			"  - a git-backed board's freshness vs its upstream, from LOCAL knowledge\n" +
 			"    only (as of the last fetch): behind warns \"sync before reading\", ahead\n" +
 			"    warns \"unpushed writes\", an in-progress rebase/merge warns too\n" +

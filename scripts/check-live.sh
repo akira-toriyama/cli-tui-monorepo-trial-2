@@ -2,7 +2,7 @@
 # check-live.sh — every guard that interrogates a BUILT furrow binary: the four
 # schema drift diffs, the two config-template drift diffs, README parity, the
 # generated command table, the docs command-list and vocabulary guards, the
-# sync-task-status Apply and publish steps, and the CLI smoke. ONE list, called
+# sync-task-lane Apply and publish steps, scripts/pre-epic-done.sh, and the CLI smoke. ONE list, called
 # by BOTH scripts/check.sh and CI (build.yml), so the two can never disagree about what
 # "the guard set" is — they used to be hand-copied twins, and the copies had
 # already drifted twice: CI diffed only 3 of the 4 schemas (epic drift shipped
@@ -30,19 +30,16 @@ echo "→ schema drift guard"
 echo "  task schema matches docs/schema/furrow.task.v2.json"
 "$BIN" schema meta | diff -u docs/schema/furrow.meta.v2.json -
 echo "  meta schema matches docs/schema/furrow.meta.v2.json"
-"$BIN" schema repo | diff -u docs/schema/furrow.repo.v1.json -
-echo "  repo schema matches docs/schema/furrow.repo.v1.json"
 "$BIN" schema epic | diff -u docs/schema/furrow.epic.v2.json -
 echo "  epic schema matches docs/schema/furrow.epic.v2.json"
 
 echo "→ config template drift guard"
 tmp="$(mktemp -d)"
 # The same isolation as the smoke below: init reads the user config (a
-# [[board]] whose scope encloses $TMPDIR would redirect it) and, inside Claude
-# Code, arms the session guard — neither belongs in a template diff.
+# [[board]] whose scope encloses $TMPDIR would redirect it), which does not
+# belong in a template diff.
 ( cd "$tmp"
   export XDG_CONFIG_HOME="$tmp/xdg"
-  unset CLAUDECODE
   "$BIN" init >/dev/null
 )
 diff -u config.toml "$tmp/.furrow/config.toml"
@@ -54,7 +51,6 @@ gtmp="$(mktemp -d)"
 # writes the placeholder template; XDG_CONFIG_HOME isolates where it lands.
 ( cd "$gtmp"
   export XDG_CONFIG_HOME="$gtmp/xdg"
-  unset CLAUDECODE
   "$BIN" config init >/dev/null
 )
 diff -u config.global.toml "$gtmp/xdg/furrow/config.toml"
@@ -90,20 +86,22 @@ FURROW_BIN="$BIN" sh scripts/check-docs-commands.sh
 echo "→ docs vocabulary drift guard"
 FURROW_BIN="$BIN" sh scripts/check-docs-vocab.sh
 
-echo "→ sync-task-status Apply step guard (the step's own script under bash -e)"
+echo "→ sync-task-lane Apply step guard (the step's own script under bash -e)"
 FURROW_BIN="$BIN" sh scripts/check-apply-step.sh
 
-echo "→ sync-task-status publish step guard (two jobs moving one task, the steps' own scripts)"
+echo "→ sync-task-lane publish step guard (two jobs moving one task, the steps' own scripts)"
 FURROW_BIN="$BIN" sh scripts/check-publish-step.sh
+
+echo "→ pre-epic-done guard (the worked example's refresh rule, against this binary's reads)"
+FURROW_BIN="$BIN" sh scripts/check-pre-epic-done.sh
 
 echo "→ smoke: version / init / add / ls --json / next / done / lint / board / upgrade / config init|path"
 "$BIN" version >/dev/null
 sb="$(mktemp -d)"
 ( cd "$sb"
   export XDG_CONFIG_HOME="$sb/xdg"   # isolate from the dev's real ~/.config/furrow
-  unset CLAUDECODE                   # the smoke runs inside Claude Code; keep the session guard out of it
   "$BIN" init >/dev/null
-  id="$("$BIN" --json add "smoke" -s ready | sed -n 's/.*"id": "\([^"]*\)".*/\1/p' | head -1)"
+  id="$("$BIN" --json add "smoke" --lane ready | sed -n 's/.*"id": "\([^"]*\)".*/\1/p' | head -1)"
   "$BIN" ls --json | grep -q '"smoke"'
   "$BIN" next --json | grep -q '"smoke"'
   "$BIN" done "$id" >/dev/null
@@ -111,7 +109,7 @@ sb="$(mktemp -d)"
   # A fresh init must land WRITABLE under the strict write gate (it is the one
   # place Save may stamp meta.json), and upgrade must be a clean no-op on it.
   "$BIN" board --json | grep -q '"writable": true'
-  "$BIN" upgrade --json | grep -q '"changed": false'
+  "$BIN" upgrade --json | grep -q '"pending": false'
   "$BIN" config init >/dev/null
   "$BIN" config path | grep -q "furrow/config.toml"
 )

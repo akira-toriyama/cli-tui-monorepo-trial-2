@@ -95,43 +95,43 @@ func TestAddResolvesReposAndDraftConflicts(t *testing.T) {
 	}
 }
 
-func TestRerepo(t *testing.T) {
+func TestSetRepos(t *testing.T) {
 	a := newApp()
 	seed, _ := a.Add("seed", AddOpts{Repos: []string{"akira-toriyama/furrow"}})
 	tk, _ := a.Add("edit me", AddOpts{})
 
 	// --add with a full owner/repo (even brand new).
-	after, err := a.Rerepo(tk.ID, []string{"akira-toriyama/chord"}, nil)
+	after, err := edit(a, tk.ID, SetOpts{AddRepos: []string{"akira-toriyama/chord"}})
 	if err != nil || !reflect.DeepEqual(after.Repos, []string{"akira-toriyama/chord"}) {
-		t.Fatalf("Rerepo add full = %v, %v", after, err)
+		t.Fatalf("add-repo full = %v, %v", after, err)
 	}
 	// --add with a unique short name resolves.
-	after, err = a.Rerepo(tk.ID, []string{"furrow"}, nil)
+	after, err = edit(a, tk.ID, SetOpts{AddRepos: []string{"furrow"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(after.Repos, []string{"akira-toriyama/chord", "akira-toriyama/furrow"}) {
 		t.Errorf("after add short: %v", after.Repos)
 	}
-	again, err := a.Rerepo(tk.ID, []string{"furrow"}, nil)
+	again, err := edit(a, tk.ID, SetOpts{AddRepos: []string{"furrow"}})
 	if err != nil || len(again.Repos) != 2 {
 		t.Errorf("re-add should be a no-op, got %v, %v", again.Repos, err)
 	}
 	// --rm accepts the same forms (short name here).
-	after, err = a.Rerepo(tk.ID, nil, []string{"chord"})
+	after, err = edit(a, tk.ID, SetOpts{RmRepos: []string{"chord"}})
 	if err != nil || !reflect.DeepEqual(after.Repos, []string{"akira-toriyama/furrow"}) {
 		t.Errorf("rm short = %v, %v", after.Repos, err)
 	}
 	// strict: a bare unresolvable name is a validation error, not a new repo.
-	_, err = a.Rerepo(tk.ID, []string{"not-a-repo"}, nil)
+	_, err = edit(a, tk.ID, SetOpts{AddRepos: []string{"not-a-repo"}})
 	fe := asValidation(t, err)
 	if !strings.Contains(fe.Msg, "owner/repo") {
 		t.Errorf("strict-add error should point at the owner/repo form: %q", fe.Msg)
 	}
 	// neither flag is bad usage.
-	_, err = a.Rerepo(tk.ID, nil, nil)
+	_, err = edit(a, tk.ID, SetOpts{})
 	asValidation(t, err)
-	if _, err := a.Rerepo("t-zzzzz", []string{"a/b"}, nil); core.ExitCode(err) != int(core.CodeNotFound) {
+	if _, err := edit(a, "t-zzzzz", SetOpts{AddRepos: []string{"a/b"}}); core.ExitCode(err) != int(core.CodeNotFound) {
 		t.Errorf("unknown id should be not-found, got %v", err)
 	}
 	_ = seed
@@ -139,9 +139,9 @@ func TestRerepo(t *testing.T) {
 
 func TestListNextFilterByRepoAndDrafts(t *testing.T) {
 	a := newApp()
-	f, _ := a.Add("furrow work", AddOpts{Status: "ready", Repos: []string{"akira-toriyama/furrow"}})
-	c, _ := a.Add("chord work", AddOpts{Status: "ready", Repos: []string{"akira-toriyama/chord"}})
-	d, _ := a.Add("a draft", AddOpts{Status: "ready"})
+	f, _ := a.Add("furrow work", AddOpts{Lane: "ready", Repos: []string{"akira-toriyama/furrow"}})
+	c, _ := a.Add("chord work", AddOpts{Lane: "ready", Repos: []string{"akira-toriyama/chord"}})
+	d, _ := a.Add("a draft", AddOpts{Lane: "ready"})
 
 	got, err := a.List(QueryOpts{Repo: "akira-toriyama/furrow"})
 	if err != nil || len(got) != 1 || got[0].ID != f.ID {
@@ -162,21 +162,21 @@ func TestListNextFilterByRepoAndDrafts(t *testing.T) {
 	}
 	// Scope + tag AND at the app layer: the board's repo scope ANDs with an
 	// explicit -l tag, so the tag never widens the scope.
-	a.Add("scoped tagged", AddOpts{Status: "ready", Repos: []string{"sc/ope"}, Labels: []string{"tag"}})
-	a.Add("scoped plain", AddOpts{Status: "ready", Repos: []string{"sc/ope"}})
-	a.Add("unscoped tagged", AddOpts{Status: "ready", Labels: []string{"tag"}})
+	a.Add("scoped tagged", AddOpts{Lane: "ready", Repos: []string{"sc/ope"}, Labels: []string{"tag"}})
+	a.Add("scoped plain", AddOpts{Lane: "ready", Repos: []string{"sc/ope"}})
+	a.Add("unscoped tagged", AddOpts{Lane: "ready", Labels: []string{"tag"}})
 	both, _ := a.List(QueryOpts{ScopeRepo: "sc/ope", Label: "tag"})
 	if len(both) != 1 || both[0].Title != "scoped tagged" {
 		t.Errorf("scope AND tag should keep exactly the scoped+tagged task, got %+v", both)
 	}
 }
 
-// Revisit surfaces open drafts (no_repo) regardless of the board scope or a
+// Revisit surfaces open drafts (no-repo) regardless of the board scope or a
 // repo filter; repo-attached tasks still honor the scope.
 func TestRevisitSurfacesDraftsRegardlessOfScope(t *testing.T) {
 	a := newApp()
-	d, _ := a.Add("a draft", AddOpts{Status: "ready"})
-	a.Add("other repo task", AddOpts{Status: "ready", Repos: []string{"other/repo"}})
+	d, _ := a.Add("a draft", AddOpts{Lane: "ready"})
+	a.Add("other repo task", AddOpts{Lane: "ready", Repos: []string{"other/repo"}})
 
 	items, err := a.Revisit(QueryOpts{ScopeRepo: "some/scope"}, 0)
 	if err != nil {
@@ -192,7 +192,7 @@ func TestRevisitSurfacesDraftsRegardlessOfScope(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("draft should carry the no_repo reason, got %+v", items[0].Reasons)
+		t.Errorf("draft should carry the no-repo reason, got %+v", items[0].Reasons)
 	}
 
 	// A repo filter keeps drafts visible too (the -r hidden-drafts hint is a

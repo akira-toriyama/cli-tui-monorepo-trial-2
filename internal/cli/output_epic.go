@@ -23,9 +23,9 @@ type epicView struct {
 	Stuck    bool         `json:"stuck"`
 	// OpenDeps are the deps still open (the unsatisfied "open after" edges) —
 	// derived, so it sits beside the stored deps set rather than replacing it.
-	// omitempty: a box with no waits keeps the pre-v7 row shape.
+	// omitempty: an epic with no waits keeps the pre-v7 row shape.
 	OpenDeps []string `json:"open_deps,omitempty"`
-	// Waiting is the box's "parked until" state — every non-terminal member
+	// Waiting is the epic's "parked until" state — every non-terminal member
 	// done, a parked member's due still ahead — as `{until, task}`; omitted
 	// otherwise. The human rows print it as `⏳ waiting until <due> (<task>)`.
 	Waiting *app.EpicWait `json:"waiting,omitempty"`
@@ -79,28 +79,28 @@ func emitEpicList(a *app.App, items []app.EpicItem) error {
 	return nil
 }
 
-// epicRevisitView is one `revisit --boxes` row in --json: the epic record plus
-// the signals it triggered — the box twin of revisitView (task + `revisit`),
+// epicRevisitView is one `revisit --epics` row in --json: the epic record plus
+// the signals it triggered — the epic twin of revisitView (task + `signals`),
 // and like it the lean shape: no progress/stuck beside the stored keys, the
 // reasons' details already say what the row is here for.
 type epicRevisitView struct {
 	core.Epic
-	Revisit []core.RevisitReason `json:"revisit"`
+	Signals []core.RevisitReason `json:"signals"`
 }
 
-// emitRevisitBoxes renders `revisit --boxes`: --json an array of boxes (empty
+// emitRevisitEpics renders `revisit --epics`: --json an array of epics (empty
 // -> [], never null; never mixed with task rows — the two are different
-// entities), --ndjson one box per line, the human form one `epic ls`-style row
-// per box ending `← code: detail` so the row alone says why. Empty is the
-// healthy "no box needs a look" state (exit 0), as for the task read.
-func emitRevisitBoxes(items []app.EpicRevisitItem) error {
+// entities), --ndjson one epic per line, the human form one `epic ls`-style row
+// per epic ending `← code: detail` so the row alone says why. Empty is the
+// healthy "no epic needs a look" state (exit 0), as for the task read.
+func emitRevisitEpics(items []app.EpicRevisitItem) error {
 	views := make([]epicRevisitView, 0, len(items))
 	for _, it := range items {
-		views = append(views, epicRevisitView{Epic: it.Epic, Revisit: it.Reasons})
+		views = append(views, epicRevisitView{Epic: it.Epic, Signals: it.Reasons})
 	}
 	emitList(views, func() {
 		if len(views) == 0 {
-			fmt.Fprintln(out, "(no boxes)")
+			fmt.Fprintln(out, "(no epics)")
 			return
 		}
 		for _, v := range views {
@@ -112,13 +112,13 @@ func emitRevisitBoxes(items []app.EpicRevisitItem) error {
 			if v.Standing {
 				line += "  [standing]"
 			}
-			fmt.Fprintf(out, "%s  ← %s\n", line, signalTrailer(v.Revisit))
+			fmt.Fprintf(out, "%s  ← %s\n", line, signalTrailer(v.Signals))
 		}
 	})
 	return nil
 }
 
-// epicDetailView is `epic show --json`: the box plus its members, in the same
+// epicDetailView is `epic show --json`: the epic plus its members, in the same
 // row shape `ls --json` uses so a consumer parses one task type, not two.
 type epicDetailView struct {
 	core.Epic
@@ -130,16 +130,21 @@ type epicDetailView struct {
 	// embedded Epic carries as `deps`. Always present ([] when none), so a
 	// reader never falls back to the ids and a second read.
 	ResolvedDeps []epicRefView `json:"deps_resolved"`
-	// ResolvedSuccessor is the `successor:` line's fact — the declared box
-	// with its title and state — beside the raw id the embedded Epic carries
-	// as `successor`; null when none is declared.
-	ResolvedSuccessor *epicRefView     `json:"successor_resolved"`
-	Tasks             []epicMemberView `json:"tasks"`
-	BodyText          string           `json:"body_text"`
+	// Blocks is the reverse edge: the ids of the epics that name this one in
+	// their deps — `show`'s key for a task, with an epic's ids. Always present
+	// ([] when nothing waits).
+	Blocks []string `json:"blocks"`
+	// ResolvedSuccessor is the `successor:` line's fact — the epic the
+	// declaration resolves to, the object `epic done` and `brief` carry under
+	// the same key — beside the raw id the embedded Epic carries as
+	// `successor`; null when none is declared.
+	ResolvedSuccessor *app.ResolvedSuccessor `json:"successor_resolved"`
+	Tasks             []epicMemberView       `json:"tasks"`
+	Body              string                 `json:"body"`
 }
 
 // epicMemberView is one member row of `epic show --json`: the `ls --json` row
-// plus `stage`, the member's dep stage in this box (app.EpicDetail.Stages).
+// plus `stage`, the member's dep stage in this epic (app.EpicDetail.Stages).
 // The key is always present. It is null for a done or parked member — the
 // text lists those under their lane, not under a stage — and for every member
 // when the staged ones form a dep cycle. The array keeps the canonical order
@@ -150,17 +155,18 @@ type epicMemberView struct {
 }
 
 // epicMetaView is epicDetailView minus the prose — `show <epic-id> --no-body`.
-// A separate struct rather than `omitempty` on BodyText, so `epic show` keeps
-// emitting the key for a box whose body is genuinely empty: the flag decides
+// A separate struct rather than `omitempty` on Body, so `epic show` keeps
+// emitting the key for an epic whose body is genuinely empty: the flag decides
 // whether the key exists, never the content.
 type epicMetaView struct {
 	core.Epic
-	Progress          app.Progress     `json:"progress"`
-	Stuck             bool             `json:"stuck"`
-	Waiting           *app.EpicWait    `json:"waiting,omitempty"`
-	ResolvedDeps      []epicRefView    `json:"deps_resolved"`
-	ResolvedSuccessor *epicRefView     `json:"successor_resolved"`
-	Tasks             []epicMemberView `json:"tasks"`
+	Progress          app.Progress           `json:"progress"`
+	Stuck             bool                   `json:"stuck"`
+	Waiting           *app.EpicWait          `json:"waiting,omitempty"`
+	ResolvedDeps      []epicRefView          `json:"deps_resolved"`
+	Blocks            []string               `json:"blocks"`
+	ResolvedSuccessor *app.ResolvedSuccessor `json:"successor_resolved"`
+	Tasks             []epicMemberView       `json:"tasks"`
 }
 
 func emitEpicDetail(a *app.App, d *app.EpicDetail, noBody bool) error {
@@ -184,18 +190,18 @@ func emitEpicDetail(a *app.App, d *app.EpicDetail, noBody bool) error {
 
 // toEpicDetailView is the epic detail's JSON value, split out so `furrow show
 // <epic-id>` emits the SAME object `epic show` does — one shape per entity, no
-// second box view to keep in step.
+// second epic view to keep in step.
 // meta is the detail view without its body — what --no-body emits, for `epic
 // show` and `show <epic>` alike: every resolved fact the full view carries,
 // minus the prose. One projection, so the two commands cannot drop different
 // keys (they did: `show` lost deps_resolved, both lost successor_resolved).
 func (v epicDetailView) meta() epicMetaView {
 	return epicMetaView{Epic: v.Epic, Progress: v.Progress, Stuck: v.Stuck, Waiting: v.Waiting,
-		ResolvedDeps: v.ResolvedDeps, ResolvedSuccessor: v.ResolvedSuccessor, Tasks: v.Tasks}
+		ResolvedDeps: v.ResolvedDeps, Blocks: v.Blocks, ResolvedSuccessor: v.ResolvedSuccessor, Tasks: v.Tasks}
 }
 
 func toEpicDetailView(a *app.App, d *app.EpicDetail) epicDetailView {
-	v := epicDetailView{Epic: d.Epic, Progress: d.Progress, Stuck: d.Stuck, Waiting: d.Waiting, BodyText: d.Body}
+	v := epicDetailView{Epic: d.Epic, Progress: d.Progress, Stuck: d.Stuck, Waiting: d.Waiting, Body: d.Body}
 	v.ResolvedDeps = make([]epicRefView, 0, len(d.Deps))
 	for _, r := range d.Deps {
 		state := r.State
@@ -204,8 +210,12 @@ func toEpicDetailView(a *app.App, d *app.EpicDetail) epicDetailView {
 		}
 		v.ResolvedDeps = append(v.ResolvedDeps, epicRefView{ID: r.ID, Title: r.Title, State: state})
 	}
+	v.Blocks = make([]string, 0, len(d.Blocks))
+	for _, r := range d.Blocks {
+		v.Blocks = append(v.Blocks, r.ID)
+	}
 	if d.Successor != nil {
-		v.ResolvedSuccessor = &epicRefView{ID: d.Successor.ID, Title: d.Successor.Title, State: epicRefState(d.Successor)}
+		v.ResolvedSuccessor = d.Successor
 	}
 	v.Tasks = make([]epicMemberView, 0, len(d.Tasks))
 	for _, it := range d.Tasks {
@@ -227,21 +237,12 @@ func memberStage(d *app.EpicDetail, t *core.Task) (int, bool) {
 	return s, ok
 }
 
-// stageCycleNote says, on stderr and under --json too, why a box's rows carry
+// stageCycleNote says, on stderr and under --json too, why an epic's rows carry
 // no stage: without it a null `stage` on every row reads as "all parked".
 func stageCycleNote(d *app.EpicDetail) {
 	if d.StageCycle {
-		stderrNote("this box's members form a dep cycle, so they are listed without stages; `furrow lint --code dep-cycle` names the cycle")
+		stderrNote("this epic's members form a dep cycle, so they are listed without stages; `furrow lint --code dep-cycle` names the cycle")
 	}
-}
-
-// epicRefState names a resolved edge's state for a reader: a dangling id
-// (lint's epic-dep-missing / epic-successor-missing) reads "missing", not "".
-func epicRefState(r *app.EpicRef) string {
-	if r.State == "" {
-		return "missing"
-	}
-	return r.State
 }
 
 // printEpicDetail is the human half, likewise shared with `show`.
@@ -295,47 +296,60 @@ func printEpicDetail(a *app.App, d *app.EpicDetail) {
 		}
 		fmt.Fprintf(out, "deps:     %s\n", strings.Join(parts, ", "))
 	}
-	if d.Successor != nil {
-		fmt.Fprintf(out, "successor: %s (%s)\n", d.Successor.ID, epicRefState(d.Successor))
+	if len(d.Blocks) > 0 {
+		// The reverse edge in the deps line's own shape: the epics waiting on
+		// this one. Absent when nothing waits, as `deps:` is.
+		parts := make([]string, 0, len(d.Blocks))
+		for _, r := range d.Blocks {
+			parts = append(parts, fmt.Sprintf("%s (%s)", r.ID, r.State))
+		}
+		fmt.Fprintf(out, "blocks:   %s\n", strings.Join(parts, ", "))
+	}
+	if s := d.Successor; s != nil {
+		state := s.State
+		if len(s.Skipped) > 0 && s.State == "open" {
+			state += ", past closed " + strings.Join(s.Skipped, ", ")
+		}
+		fmt.Fprintf(out, "successor: %s (%s)\n", s.ID, state)
 	}
 	for _, k := range slices.Sorted(maps.Keys(d.Epic.Meta)) {
 		fmt.Fprintf(out, "meta:     %s = %s\n", k, d.Epic.Meta[k])
 	}
-	if d.Epic.Reviewed != nil {
-		fmt.Fprintf(out, "reviewed: %s\n", humanTime(*d.Epic.Reviewed))
+	if d.Epic.Activated != nil {
+		fmt.Fprintf(out, "activated: %s\n", humanTime(*d.Epic.Activated))
 	}
 	fmt.Fprintf(out, "tasks (%d):\n", len(d.Tasks))
 	printEpicMembers(a, d)
 	// The body last, exactly as `show` prints a task's: the compact dashboard
-	// first, the prose (goal context, the activation log) after it.
+	// first, the prose (goal context, why it was opened and closed) after it.
 	if strings.TrimSpace(d.Body) != "" {
 		fmt.Fprintf(out, "\n%s\n", strings.TrimRight(d.Body, "\n"))
 	}
 }
 
-// printEpicMembers lists a box's members by dep stage: `stage 0` holds what
+// printEpicMembers lists an epic's members by dep stage: `stage 0` holds what
 // can start now, `stage N` what can start once the stages before it are done.
 // Then the parked members under their lane, in lane order, and the done ones
 // last. Inside a group the order is the canonical one the rows arrived in.
 //
 // A staged member names on its row each unfinished dep the stages above do
-// not show: a task OUTSIDE the box, a member parked in a lane, or an id the
+// not show: a task OUTSIDE the epic, a member parked in a lane, or an id the
 // board does not hold. Each counts as one stage, however deep its own chain,
 // and without the id the row would sit in a later stage for a reason the
 // listing does not give. A parked row carries no such tag: it is not waiting
 // to start.
 //
-// A box whose staged members form a dep cycle has no stages; they are listed
+// An epic whose staged members form a dep cycle has no stages; they are listed
 // flat, as before, and stageCycleNote says why.
 func printEpicMembers(a *app.App, d *app.EpicDetail) {
 	lane := make(map[string]string, len(d.Tasks))
 	for _, it := range d.Tasks {
-		lane[it.Task.ID] = it.Task.Status
+		lane[it.Task.ID] = it.Task.Lane
 	}
 	row := func(it app.ListItem) {
-		line := fmt.Sprintf("  %s %s  [%s]  %s", stateGlyph(a, it.Actionable, it.Task.Status), it.Task.ID, it.Task.Status, it.Task.Title)
+		line := fmt.Sprintf("  %s %s  [%s]  %s", stateGlyph(a, it.Actionable, it.Task.Lane), it.Task.ID, it.Task.Lane, it.Task.Title)
 		var unseen []string
-		if a.LaneIsStaged(it.Task.Status) {
+		if a.LaneIsStaged(it.Task.Lane) {
 			for _, dep := range it.BlockedBy {
 				switch l, member := lane[dep]; {
 				case member && a.LaneIsStaged(l):
@@ -344,7 +358,7 @@ func printEpicMembers(a *app.App, d *app.EpicDetail) {
 				case d.MissingDeps[dep]:
 					unseen = append(unseen, dep+" (missing)")
 				default:
-					unseen = append(unseen, dep+" (outside this box)")
+					unseen = append(unseen, dep+" (outside this epic)")
 				}
 			}
 		}
@@ -352,7 +366,7 @@ func printEpicMembers(a *app.App, d *app.EpicDetail) {
 		if len(unseen) > 0 {
 			tag = "← waits on " + strings.Join(unseen, ", ")
 		}
-		fmt.Fprintln(out, withTags(line, repeatTag(&it.Task), tag))
+		fmt.Fprintln(out, withTags(line, repeatTag(&it.Task), claimTag(&it.Task), tag))
 	}
 	if d.StageCycle {
 		for _, it := range d.Tasks {
@@ -366,7 +380,7 @@ func printEpicMembers(a *app.App, d *app.EpicDetail) {
 		if s, staged := memberStage(d, &it.Task); staged {
 			byStage[s] = append(byStage[s], it)
 		} else {
-			byLane[it.Task.Status] = append(byLane[it.Task.Status], it)
+			byLane[it.Task.Lane] = append(byLane[it.Task.Lane], it)
 		}
 	}
 	for _, s := range slices.Sorted(maps.Keys(byStage)) {
@@ -379,7 +393,7 @@ func printEpicMembers(a *app.App, d *app.EpicDetail) {
 	// goes last whatever its rank.
 	var lanes []string
 	for _, it := range d.Tasks {
-		if l := it.Task.Status; len(byLane[l]) > 0 && l != a.Cfg.DoneLane && !slices.Contains(lanes, l) {
+		if l := it.Task.Lane; len(byLane[l]) > 0 && l != a.Cfg.DoneLane && !slices.Contains(lanes, l) {
 			lanes = append(lanes, l)
 		}
 	}
@@ -394,23 +408,14 @@ func printEpicMembers(a *app.App, d *app.EpicDetail) {
 	}
 }
 
-// emitEpicMutation is emitMutation's epic twin: the same {before,after,changed}
-// envelope, so a front-end reads one shape whichever entity it edited.
-func emitEpicMutation(a *app.App, mutate func() (*core.Epic, *core.Epic, error)) error {
-	before, after, err := mutate()
-	if err != nil {
-		return err
-	}
-	return emitEpicMutationResult(a, before, after, nil)
-}
-
-// emitEpicMutationResult renders the epic {before,after,changed} envelope, with
-// any extra top-level keys merged in — activate's `open_deps` (its
-// crossed-ordering warning made machine-readable), note's `appended`. Same
-// escape hatch, and same reason, as the task side's mutationEnvelope: an
+// emitEpicMutationResult renders the epic {before,after,changed} envelope —
+// emitMutation's epic twin, so a front-end reads one shape whichever entity it
+// edited — with any extra top-level keys merged in: activate's `open_deps`
+// (its crossed-ordering warning made machine-readable), note's `appended`.
+// Same escape hatch, and same reason, as the task side's mutationEnvelope: an
 // envelope key for the fact a stderr note narrates.
 func emitEpicMutationResult(a *app.App, before, after *core.Epic, extra map[string]any) error {
-	extra = mergeExtra(extra, sessionGuardExtra(a))
+	printNotes(a)
 	if jsonMode() {
 		emitObject(epicMutationEnvelope(before, after, extra))
 		return nil
@@ -425,7 +430,7 @@ func emitEpicMutationResult(a *app.App, before, after *core.Epic, extra map[stri
 // emitEpicMutationResult's bare `<id>  <title>` line — there the verb is
 // already in the command.
 func printEpicMutation(a *app.App, verb string, before, after *core.Epic, extra map[string]any) {
-	extra = mergeExtra(extra, sessionGuardExtra(a))
+	printNotes(a)
 	if jsonMode() {
 		emitObject(epicMutationEnvelope(before, after, extra))
 		return
@@ -436,9 +441,6 @@ func printEpicMutation(a *app.App, verb string, before, after *core.Epic, extra 
 // epicMutationEnvelope builds the epic {before, after, changed} object — the
 // single assembly point for the shape, for the reason mutationEnvelope
 // documents on the task side: assembled twice, a new key gets added once.
-// The session guard's `session_warn` rides it exactly as it rides the task
-// envelope (the emitters above drain the guard); the root post-run hook's
-// drain is then a no-op for these writes.
 func epicMutationEnvelope(before, after *core.Epic, extra map[string]any) map[string]any {
 	return envelope(before, after, changedEpicFields(before, after), extra)
 }
@@ -481,20 +483,20 @@ func changedEpicFields(before, after *core.Epic) []string {
 	if (before.Closed == nil) != (after.Closed == nil) {
 		ch = append(ch, "closed")
 	}
-	if !timeEq(before.Reviewed, after.Reviewed) {
-		ch = append(ch, "reviewed")
-	}
 	if before.Anchor != after.Anchor {
 		ch = append(ch, "anchor")
 	}
 	if before.Successor != after.Successor {
 		ch = append(ch, "successor")
 	}
+	if !timeEq(before.Activated, after.Activated) {
+		ch = append(ch, "activated")
+	}
 	return ch
 }
 
-// anchorTag marks a box row with its day — the one date a session orienting
-// on the box needs before anything else, so it rides the `epic ls` and `brief`
+// anchorTag marks an epic row with its day — the one date a session orienting
+// on the epic needs before anything else, so it rides the `epic ls` and `brief`
 // rows rather than waiting for `epic show`.
 func anchorTag(e *core.Epic) string {
 	if e.Anchor == "" {
@@ -503,7 +505,7 @@ func anchorTag(e *core.Epic) string {
 	return "anchor " + e.Anchor
 }
 
-// successorTag marks a box row with the plan it carries — what `epic done`
+// successorTag marks an epic row with the plan it carries — what `epic done`
 // will propose — beside the day, so a session reads the queue off `epic ls`.
 func successorTag(e *core.Epic) string {
 	if e.Successor == "" {
@@ -516,7 +518,7 @@ func successorTag(e *core.Epic) string {
 // task as a task (id, lane, title) and its due before → after, in the board's
 // calendar, the shape a `set -q --due-shift` preview row has.
 func anchorMoveRow(a *app.App, m app.DueMove) string {
-	return fmt.Sprintf("  %s  [%s] %s  due %s → %s", m.ID, m.Status, m.Title,
+	return fmt.Sprintf("  %s  [%s] %s  due %s → %s", m.ID, m.Lane, m.Title,
 		m.From.In(a.Calendar()).Format("2006-01-02 15:04"), m.To.In(a.Calendar()).Format("2006-01-02 15:04"))
 }
 
@@ -526,14 +528,14 @@ func anchorDelta(p *app.AnchorPlan) string {
 }
 
 // emitAnchorPreview renders an `epic set --anchor` move without performing it
-// — the selection-preview contract: JSON is {dry_run: true, anchor: <plan>}
+// — the selection-preview contract: JSON is {dry_run: true, anchor_move: <plan>}
 // (an OBJECT, told from the applied envelope by dry_run), human mode lists
 // every follower's old → new due, the done ones kept, and names the re-run.
 func emitAnchorPreview(a *app.App, p *app.AnchorPlan, pending []string) {
 	if jsonMode() {
-		o := map[string]any{"dry_run": true, "anchor": p}
+		o := map[string]any{"dry_run": true, "anchor_move": p}
 		if len(pending) > 0 {
-			o["pending"] = pending
+			o["pending_flags"] = pending
 		}
 		emitObject(o)
 		return
@@ -553,7 +555,7 @@ func emitAnchorPreview(a *app.App, p *app.AnchorPlan, pending []string) {
 // `--clear-anchor`: what the day did to the followers, after the `<id>
 // <title>` line. A first set and a same-day set say so in one line; a move
 // lists every row it wrote (the preview's rows, now past tense); a clear
-// discloses the followers left pointing at a box with no day. JSON carries
+// discloses the followers left pointing at an epic with no day. JSON carries
 // the same plan under the envelope's `anchor` key, so this prints nothing
 // there.
 func printAnchorReport(a *app.App, p *app.AnchorPlan) {
@@ -564,7 +566,7 @@ func printAnchorReport(a *app.App, p *app.AnchorPlan) {
 	case p.To == "":
 		fmt.Fprintf(out, "anchor cleared (was %s)\n", p.From)
 		if n := len(p.Followers); n > 0 {
-			fmt.Fprintf(errOut, "note: %d task(s) still follow %s, which now has no day — lint warns anchor-unset until they are re-pointed or cleared: furrow set -q 'anchor:%s' -r '' --clear-anchor --yes\n", n, p.Epic, p.Epic)
+			fmt.Fprintf(errOut, "note: %d task(s) still follow %s, which now has no day — lint warns anchor-unset until they are re-pointed or cleared: furrow set -q 'follows:%s' --all-repos --clear-follows --yes\n", n, p.Epic, p.Epic)
 		}
 	case p.From == "":
 		fmt.Fprintf(out, "anchor %s\n", p.To)

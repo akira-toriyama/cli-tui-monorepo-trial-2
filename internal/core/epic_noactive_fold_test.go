@@ -11,7 +11,7 @@ import (
 // way, so the filters are unaffected.
 func TestEpicNoActiveFoldsManyRepos(t *testing.T) {
 	terminal := map[string]bool{"done": true, "icebox": true}
-	epics := []Epic{{ID: "e-1", Title: "box", Repos: []string{"me/x"}}}
+	epics := []Epic{{ID: "e-1", Title: "epic", Repos: []string{"me/x"}}}
 
 	noActive := func(ps []Problem) []Problem {
 		var out []Problem
@@ -24,20 +24,20 @@ func TestEpicNoActiveFoldsManyRepos(t *testing.T) {
 	}
 
 	idx := &Index{Tasks: []Task{
-		{ID: "t-1", Title: "a", Status: "inbox", Repos: []string{"me/a"}, Epic: "e-1"},
+		{ID: "t-1", Title: "a", Lane: "inbox", Repos: []string{"me/a"}, Epic: "e-1"},
 	}}
-	got := noActive(EpicProblems(idx, epics, terminal, nil))
+	got := noActive(EpicProblems(idx, epics, terminal, nil, false))
 	if len(got) != 1 || got[0].ID != "me/a" || !strings.Contains(got[0].Msg, "furrow epic ls -r me/a") {
 		t.Fatalf("single idle repo should keep the per-repo line, got %+v", got)
 	}
 
 	idx = &Index{Tasks: []Task{
-		{ID: "t-1", Title: "a", Status: "inbox", Repos: []string{"me/a"}, Epic: "e-1"},
-		{ID: "t-2", Title: "b", Status: "inbox", Repos: []string{"me/b"}, Epic: "e-1"},
-		{ID: "t-3", Title: "c", Status: "inbox", Repos: []string{"me/c"}, Epic: "e-1"},
-		{ID: "t-4", Title: "done elsewhere", Status: "done", Repos: []string{"me/quiet"}, Epic: "e-1"},
+		{ID: "t-1", Title: "a", Lane: "inbox", Repos: []string{"me/a"}, Epic: "e-1"},
+		{ID: "t-2", Title: "b", Lane: "inbox", Repos: []string{"me/b"}, Epic: "e-1"},
+		{ID: "t-3", Title: "c", Lane: "inbox", Repos: []string{"me/c"}, Epic: "e-1"},
+		{ID: "t-4", Title: "done elsewhere", Lane: "done", Repos: []string{"me/quiet"}, Epic: "e-1"},
 	}}
-	got = noActive(EpicProblems(idx, epics, terminal, nil))
+	got = noActive(EpicProblems(idx, epics, terminal, nil, false))
 	if len(got) != 1 {
 		t.Fatalf("several idle repos should fold to ONE problem, got %+v", got)
 	}
@@ -56,9 +56,9 @@ func TestEpicNoActiveFoldsManyRepos(t *testing.T) {
 
 	// A repo with an ACTIVE epic is not idle: only the uncovered ones fold.
 	epics = []Epic{
-		{ID: "e-1", Title: "box", Repos: []string{"me/a"}, Active: true},
+		{ID: "e-1", Title: "epic", Repos: []string{"me/a"}, Active: true},
 	}
-	got = noActive(EpicProblems(idx, epics, terminal, nil))
+	got = noActive(EpicProblems(idx, epics, terminal, nil, false))
 	if len(got) != 1 || got[0].ID != "board" || strings.Contains(got[0].Msg, "me/a,") {
 		t.Fatalf("covered repo must drop out of the fold, got %+v", got)
 	}

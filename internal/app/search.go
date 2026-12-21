@@ -25,7 +25,7 @@ type SearchHit struct {
 }
 
 // Search returns the tasks whose text holds term, in canonical order, after
-// applying the query's scope filters — the same -s/-l/-r/-n semantics as List.
+// applying the query's scope filters — the same --lane/-l/-r/-n semantics as List.
 // term is a case-insensitive substring, or with regex an RE2 pattern
 // (core.RegexNeedle). The fields are walked by core.FindText — the walk `-q`
 // free text shares — so a title, checklist-item or ref hit reports that field
@@ -33,7 +33,7 @@ type SearchHit struct {
 // o.AllMatches, never reads the body; a body hit reports a windowed excerpt.
 // The body scan is O(board) with no index — the same "an index is YAGNI"
 // stance as Backlinks. term is required: an empty/blank term is a validation
-// error, not a match-everything. A -s naming an unknown lane fails fast
+// error, not a match-everything. A --lane naming an unknown lane fails fast
 // (validateLaneFilter, symmetric with List). A zero-match result is healthy
 // (exit 0), never a miss. It is one read of a SearchRun; a command that reads
 // more than once for one term opens the run itself (NewSearchRun).
@@ -221,7 +221,7 @@ func (r *SearchRun) DidYouMeanRepo(label string) error {
 // them. Under -n the candidates go to the walk in batches that double, so a
 // capped read stops soon after its last hit instead of walking the board.
 func (r *SearchRun) tasks(o QueryOpts, show bool) ([]SearchHit, error) {
-	if err := r.a.validateLaneFilter(o.Status); err != nil {
+	if err := r.a.validateLaneFilter(o.Lane); err != nil {
 		return nil, err
 	}
 	src, err := r.taskStore(o.Archived)
@@ -416,7 +416,7 @@ type EpicSearchHit struct {
 
 // EpicSearch is Search for epics: the epics whose text holds term, in
 // `epic ls --all` order — closed epics included, since an epic is never
-// archived and a decision recorded in a closed box is still the record. An
+// archived and a decision recorded in a closed epic is still the record. An
 // unresolvable -e reference is exit 2 with the candidates, never an empty
 // result. No row cap: the caller slices -n off the full result, as `epic ls`
 // does, so the cap note needs no second read. It is one read of a SearchRun,

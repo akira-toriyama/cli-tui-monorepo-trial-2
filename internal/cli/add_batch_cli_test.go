@@ -16,7 +16,7 @@ func TestCLIAddBatchKeysDepsAndLinks(t *testing.T) {
 	in := strings.Join([]string{
 		`{"key":"serve","title":"serve dinner","deps":["cook"],"body":"needs [[cook]] first","checklist":["clear [[cook]] station"],"value":4,"labels":["day-of"]}`,
 		``,
-		`{"key":"cook","title":"cook the mains","status":"ready","effort":2}`,
+		`{"key":"cook","title":"cook the mains","lane":"ready","effort":2}`,
 		`{"title":"no key, plain line"}`,
 	}, "\n") + "\n"
 	stdout, stderr, code := runSplitIn(t, in, "--json", "add", "--batch", "-", "-l", "batch", "-r", "o/r")
@@ -27,7 +27,7 @@ func TestCLIAddBatchKeysDepsAndLinks(t *testing.T) {
 		ID     string   `json:"id"`
 		Key    string   `json:"key"`
 		Title  string   `json:"title"`
-		Status string   `json:"status"`
+		Status string   `json:"lane"`
 		Deps   []string `json:"deps"`
 		Labels []string `json:"labels"`
 	}
@@ -42,7 +42,7 @@ func TestCLIAddBatchKeysDepsAndLinks(t *testing.T) {
 		t.Errorf("serve.deps = %v, want [%s] (the key resolved to the minted id)", serve.Deps, cook.ID)
 	}
 	if cook.Status != "ready" {
-		t.Errorf("a per-line status must win over the default lane: %q", cook.Status)
+		t.Errorf("a per-line lane must win over the default lane: %q", cook.Status)
 	}
 	// The shared -l unions with the line's own labels.
 	if strings.Join(serve.Labels, ",") != "batch,day-of" {
@@ -118,20 +118,20 @@ func TestCLIAddBatchFromFileHumanTable(t *testing.T) {
 // inherited, so the note must name only the lines that carried no epic — and
 // stay silent when every line filed itself. Caught rebuilding
 // furrow-usage-example: 100 lines, each with an epic, printed "filed under
-// active epic <last line's box> (inherited)".
+// active epic <last line's epic> (inherited)".
 func TestCLIAddBatchInheritedEpicNoteCountsOnlyBareLines(t *testing.T) {
 	initStore(t)
 	var box struct {
 		ID string `json:"id"`
 	}
-	out, code := run(t, "--json", "epic", "add", "focus box", "--repo", "o/r")
+	out, code := run(t, "--json", "epic", "add", "focus epic", "--repo", "o/r")
 	if code != 0 {
 		t.Fatalf("epic add exit %d:\n%s", code, out)
 	}
 	if err := json.Unmarshal([]byte(out), &box); err != nil {
 		t.Fatal(err)
 	}
-	out, code = run(t, "--json", "epic", "add", "other box", "--repo", "o/r")
+	out, code = run(t, "--json", "epic", "add", "other epic", "--repo", "o/r")
 	if code != 0 {
 		t.Fatalf("epic add exit %d:\n%s", code, out)
 	}
@@ -146,7 +146,7 @@ func TestCLIAddBatchInheritedEpicNoteCountsOnlyBareLines(t *testing.T) {
 	}
 
 	// Every line filed: no inheritance, no note.
-	in := "{\"title\":\"a\",\"epic\":\"other box\"}\n{\"title\":\"b\",\"epic\":\"other box\"}\n"
+	in := "{\"title\":\"a\",\"epic\":\"other epic\"}\n{\"title\":\"b\",\"epic\":\"other epic\"}\n"
 	so, se, code := runSplitIn(t, in, "--json", "add", "--batch", "-", "-r", "o/r")
 	if code != 0 {
 		t.Fatalf("add --batch exit %d:\n%s\n%s", code, so, se)
@@ -155,8 +155,8 @@ func TestCLIAddBatchInheritedEpicNoteCountsOnlyBareLines(t *testing.T) {
 		t.Errorf("every line named its epic; nothing was inherited: %q", se)
 	}
 
-	// One bare line among filed ones: one note, naming the ACTIVE box.
-	in = "{\"title\":\"c\",\"epic\":\"other box\"}\n{\"title\":\"d\"}\n"
+	// One bare line among filed ones: one note, naming the ACTIVE epic.
+	in = "{\"title\":\"c\",\"epic\":\"other epic\"}\n{\"title\":\"d\"}\n"
 	so, se, code = runSplitIn(t, in, "--json", "add", "--batch", "-", "-r", "o/r")
 	if code != 0 {
 		t.Fatalf("add --batch exit %d:\n%s\n%s", code, so, se)
@@ -212,5 +212,54 @@ func TestCLIAddBatchChecklistObjectItems(t *testing.T) {
 	show, _ := run(t, "show", rows[0].ID)
 	if !strings.Contains(show, "checklist: 2/6") || !strings.Contains(show, "[x] done already") {
 		t.Errorf("show must tally the seeded ticks:\n%s", show)
+	}
+}
+
+// An out-of-range value or effort on a --batch line was clamped in silence,
+// where the flag form prints a stderr note (`add --help`: "clamps to 1..5 with
+// a stderr note"). Each line's own estimate is noted under its line number —
+// the coordinate --batch's own errors print, blank lines counted — and the
+// flags', which every line that names none shares, once, as the flag form's
+// is. --stdin, which takes only the flags', likewise. stdout stays the tasks.
+func TestCLIAddBatchNotesAClampedEstimateByItsLine(t *testing.T) {
+	initStore(t)
+	in := strings.Join([]string{
+		`{"title":"own both","value":9,"effort":-2}`,
+		``,
+		`{"title":"own effort","effort":0}`,
+		`{"title":"neither"}`,
+		`{"title":"in range","value":3,"effort":3}`,
+	}, "\n") + "\n"
+	// --draft: the store sets no default_repo, and an add that drafts unasked
+	// says so on stderr — a line this test is not about.
+	stdout, stderr, code := runSplitIn(t, in, "--json", "add", "--batch", "-", "--value", "7", "--draft")
+	if code != 0 {
+		t.Fatalf("add --batch exit %d:\n%s\n%s", code, stdout, stderr)
+	}
+	want := strings.Join([]string{
+		"note: --batch line 1: value 9 clamped to 5 (valid range 1..5)",
+		"note: --batch line 1: effort -2 clamped to 1 (valid range 1..5)",
+		"note: value 7 clamped to 5 (valid range 1..5)",
+		"note: --batch line 3: effort 0 clamped to 1 (valid range 1..5)",
+	}, "\n") + "\n"
+	if stderr != want {
+		t.Errorf("stderr =\n%swant\n%s", stderr, want)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil || len(rows) != 4 {
+		t.Fatalf("stdout is not the four tasks: %v\n%s", err, stdout)
+	}
+	for _, r := range rows {
+		if _, ok := r["clamped"]; ok {
+			t.Errorf("a created task carries a clamped key: %v", r)
+		}
+	}
+
+	stdout, stderr, code = runSplitIn(t, "one\ntwo\n", "add", "--stdin", "--effort", "8", "--draft")
+	if code != 0 {
+		t.Fatalf("add --stdin exit %d:\n%s\n%s", code, stdout, stderr)
+	}
+	if want := "note: effort 8 clamped to 5 (valid range 1..5)\n"; stderr != want {
+		t.Errorf("add --stdin --effort 8: stderr = %q, want %q", stderr, want)
 	}
 }

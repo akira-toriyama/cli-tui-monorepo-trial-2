@@ -51,13 +51,11 @@ library.
                           internal/core
                   PURE domain: Index/Task structs,
                   the core.MarshalTask/MarshalMeta paths,
-                  ports (Store, Clock, SessionRegistry), validate, index ops
+                  ports (Store, Clock), validate, index ops
                   imports: stdlib only
 
-   adapter beside gitrepo: internal/claudecode (Claude Code's private session
-     registry -> core.SessionRegistry, the session write guard's eyes)
    leaves: internal/schema (JSON Schema source), internal/version (ldflags),
-     internal/migrate (Task.md parser), internal/query (`-q` parser -> AST),
+     internal/query (`-q` parser -> AST),
      internal/recur (`--repeat` -> RRULE; a stored rule -> next occurrence)
 ```
 
@@ -78,10 +76,8 @@ same `--json`/`--ndjson` contract an agent does.
 | `internal/store/fsstore` | The filesystem adapter behind `core.Store`: atomic writes, lazy body load, random id generation. |
 | `internal/store/memstore` | In-memory `core.Store` twin for tests (a normal package, not a test helper). |
 | `internal/gitrepo` | git subprocess adapter behind `sync`, `doctor`'s freshness probe and autocommit (command assembly + error classification). Driven only through `internal/app`. |
-| `internal/claudecode` | Adapter over Claude Code's **private** session registry, implementing `core.SessionRegistry` for the session write guard. The ONE place that knows the format, best-effort by contract; its package doc records both. |
-| `internal/core` | Pure domain: the entity structs, the `Marshal*`/`Unmarshal*` single path (incl. the unknown-key passthrough), the `Store`/`Clock`/`SessionRegistry` ports, `Validate`, the two-sided version gate, and in-memory index ops. |
-| `internal/schema` | The four JSON Schemas as Go constants; emitted by `furrow schema [task\|meta\|repo\|epic]`. |
-| `internal/migrate` | Pure `Task.md` parser behind `furrow migrate` (dry-run by default; LOUD warnings for the unmappable). |
+| `internal/core` | Pure domain: the entity structs, the `Marshal*`/`Unmarshal*` single path (incl. the unknown-key passthrough), the `Store`/`Clock` ports, `Validate`, the two-sided version gate, and in-memory index ops. |
+| `internal/schema` | The three JSON Schemas as Go constants; emitted by `furrow schema [task\|meta\|epic]`. |
 | `internal/recur` | Recurrence, a leaf beside `query`: the short `--repeat` spelling to one RFC 5545 RRULE line, a stored rule to its next occurrence. The only importer of the RRULE library and the only package that knows the grammar; `internal/app` owns WHEN a rule advances (a close). The library traps it contains are the doc comments on `Next`, `Skips`, `refuseDtstart`, `OffLattice` and `naked`. |
 | `internal/query` | Pure parser (stdlib only) for the `-q` typed-query DSL, producing an AST. It knows the GRAMMAR, not furrow's fields; `internal/app`'s `compileQuery` binds it to the one task predicate every filtering read uses. |
 | `internal/gittest` | Test-only: isolates real-git tests from ambient git config at the process-env level, from `TestMain`. Imported only by `_test.go` files. |
@@ -113,10 +109,6 @@ The seams between the pure core and the outside world are interfaces declared in
   [`internal/core/ports.go`](../internal/core/ports.go) — read them there.
 - **`Clock`** — supplies `Now()`; injected so tests are deterministic
   (`core.SystemClock()` in production).
-- **`SessionRegistry`** — `Sessions()`, the live sessions (`core.Session`) of an
-  AI coding harness on this machine: the session write guard's eyes.
-  `internal/claudecode` implements it, and the decision (`core.SessionClashes`)
-  stays pure — it takes a `repoOf(cwd)` function so core never touches git.
 
 Both adapters carry `var _ core.Store = (*Store)(nil)`; `cli` never imports a store
 adapter; `app` also imports `fsstore` to build its stores and for `WriteFileAtomic`. `internal/app` widens it slightly as
@@ -136,7 +128,7 @@ implements.
 The serializers in
 [`internal/core/marshal.go`](../internal/core/marshal.go) are the **one and only**
 paths that serialize a persisted value to bytes: `core.MarshalTask` writes one
-`tasks/<id>.json` (likewise `MarshalEpic` and `MarshalRepo`), and
+`tasks/<id>.json` (likewise `MarshalEpic`), and
 `core.MarshalMeta` writes `meta.json` — only from `Store.SetBoardVersion` (i.e.
 `furrow upgrade`), the fresh-store stamp and `Store.PruneMetaExtras`
 (`furrow tidy --unknown-keys`), never on the ordinary write path (see the
@@ -149,7 +141,7 @@ hand-edit**, so re-saving an untouched task produces zero git churn.
 
 ### The determinism contract
 
-`MarshalTask`, `MarshalEpic` and `MarshalRepo` normalize (`canonicalizeTask` and
+`MarshalTask` and `MarshalEpic` normalize (`canonicalizeTask` and
 friends), and every `Marshal*` encodes via the one encoder,
 `encodeCanonicalWithExtras`. The byte recipe is the
 `MarshalTask` doc comment, the set-vs-sequence slices are `canonicalizeTask`'s,
@@ -183,9 +175,9 @@ against an old binary's re-emitted extras.
 
 - **Golden round-trip tests.** `internal/core`'s shard goldens freeze each shard
   marshaller's bytes, and write → read → write must stay byte-identical.
-- **Schema drift test.** `furrow schema [task|meta|repo|epic]` prints
-  `internal/schema`'s four schemas; [`docs/schema/`](schema/) holds committed
-  copies of the same bytes, and CI diffs all four.
+- **Schema drift test.** `furrow schema [task|meta|epic]` prints
+  `internal/schema`'s three schemas; [`docs/schema/`](schema/) holds committed
+  copies of the same bytes, and CI diffs all three.
 - **Struct-fingerprint golden.** `TestShardFieldsGolden`
   (`internal/core/schema_fields_test.go`) fails on any change to a persisted
   type's json keys or their order, naming the version to bump; its doc comment
@@ -213,21 +205,23 @@ semantics as labels; a repo is **not** a label; an empty set is a **draft**).
 Promoting it to a schema field is what motivated the **version gate**, whose
 governing idea is: `core.SchemaVersion` is the layout **this binary writes**;
 `meta.json`'s `schema_version` is what **the board declares**. They are two
-different numbers, and the board's is an **INPUT to every write, never an
-output**.
+different numbers, and the board's is an **INPUT to every read and write, never
+an output**. A binary reads and writes only a board declaring *exactly* its own
+layout:
 
-- **`core.CheckSchemaVersion` — the READ gate.** A board declaring a *newer*
-  layout is refused (kind **`schema-too-new`**, exit 3 — fix the binary):
-  preserving (the passthrough) is not understanding.
-- **`core.CheckWritable` — the WRITE gate.** A binary writes only a board
-  declaring *exactly* its own layout; an *older* or unstamped one is
-  **readable** but **read-only** (kind **`schema-upgrade-required`**, exit 2 —
-  the board is stale). The exit code alone says which side is stale.
+- **A *newer* board** is refused (`core.CheckSchemaVersion`, kind
+  **`schema-too-new`**, exit 3 — fix the binary): preserving (the passthrough)
+  is not understanding.
+- **An *older* or unstamped board** is refused too (kind
+  **`schema-upgrade-required`**, exit 2 — run `furrow upgrade`): no code here
+  reads a layout this binary does not write. `core.CheckReadable` is the READ
+  gate, `core.CheckWritable` the WRITE gate.
 
 Their doc comments (`internal/core/task.go`) carry the reasoning and the
-`details`; the stderr "READ-ONLY" note on reads is `warnReadOnly`'s
-(`internal/cli/scope.go`). Both adapters enforce the read gate on `Load` and
-the write gate on `Save`. **No ordinary write raises `meta.json`'s version**:
+`details`. Both adapters gate every load of a shard and every write;
+`Store.ForUpgrade` is the one view that reads an older board, for
+`App.Upgrade`. `furrow sync` still pulls and pushes a stale board (another
+machine's upgrade arrives that way). **No ordinary write raises `meta.json`'s version**:
 only a genuinely fresh, empty store is stamped, and a garbled `meta.json` is an
 error, never a fallback to the binary's version (`fsstore.Store.LoadMeta` /
 `BoardVersion` say why). This is the fix for the 2026-07-13 outage recorded in
@@ -241,11 +235,19 @@ passthrough's (above).
 `App.Upgrade` ([`internal/app/upgrade.go`](../internal/app/upgrade.go)) is the
 only caller of `SetBoardVersion`; its comments, `UpgradeReport` and
 `furrow upgrade --help` carry the contract (preview unless `--yes`, both
-stores, every task, epic and repo shard re-serialized, idempotent, no
-downgrade). It is a **flag day** whose order furrow
+stores, every task and epic shard re-serialized, the review record that v13
+dropped is counted and removed, idempotent, no downgrade). It starts from `core.UpgradeFloor`, the layout the previous major
+wrote; a board below it is refused whole (`core.CheckUpgradable`, kind
+**`schema-too-old`**, exit 2), and a hop's one conversion is `convertV13`.
+`TestUpgradeTurnsTheV12BoardIntoTheFrozenBoard` holds it to committed bytes: a
+v12 board, upgraded, must be the frozen board. A run killed outright, or git
+afterwards, can leave v12-shaped shards on a board that declares v13, so
+`App.Upgrade` asks the shards too: a record `Task.V12Keys` / `Epic.V12Keys`
+names, or a `repos/` file, is converted by the same steps on the next run.
+Until then `lint` errors `shard-outdated`. It is a **flag day** whose order furrow
 cannot enforce, because it cannot see the fleet's pins; README's
-[layout-gate section](../README.md#the-layout-version-gates-writes-and-only-furrow-upgrade-raises-it)
-states that order. `sync-task-status.yml` pre-flights
+[layout-gate section](../README.md#the-layout-version-gates-reads-and-writes-and-only-furrow-upgrade-raises-it)
+states that order. `sync-task-lane.yml` pre-flights
 `furrow board --json` and fails with one annotated error when
 `.writable != true`.
 
@@ -254,9 +256,8 @@ states that order. `sync-task-status.yml` pre-flights
 `App.Board` reads the version **ungated** (`Store.BoardVersion`) and
 **reports** the schema fields (`SchemaTriple`, `internal/app/board.go`)
 instead of raising: `board` is the last command that works when board and
-binary disagree, which is what makes it the CI pre-flight. `furrow lint`
-complements it with `schema-outdated` as a **warning**, because a read-only
-board is the legitimate middle of a flag day and must not red every repo's CI.
+binary disagree, which is what makes it the CI pre-flight; a stale board, or
+a stale archive store, refuses `furrow lint` like every read.
 `writable` is also false in a worktree copy, where `copy_of` names the board
 and `schema_state` stays what the layout says (`App.Board`).
 The same contract makes its `git` key a **state, never an error** — `BoardGit`
@@ -279,10 +280,9 @@ A `.furrow/` store directory contains:
   bodies/<id>.md       prose, one file per task OR epic (hand/agent editable;
                          ids are prefix-disjoint, so one directory is unambiguous)
   bodies/assets/       <id>-<sanitized-name>, written ONLY via Store.SaveAsset / SaveAssetRaw
-  meta.json            {"schema_version": 12} — MarshalMeta; stamped only on a
+  meta.json            {"schema_version": 13} — MarshalMeta; stamped only on a
                          fresh store (`init`) or by `furrow upgrade`; an ordinary
                          Save READS it (the write gate) and leaves it alone
-  repos/<owner>__<repo>.json   one review shard per repo — MarshalRepo
   config.toml          human config (written by `init`, then only by `furrow config set`)
   archive/             a sibling sharded store for aged done tasks
   .gitattributes       bodies/*.md + archive/bodies/*.md merge=union (init)
@@ -312,8 +312,8 @@ not idempotent (t-5n2x); the why is the `SaveBodies` port doc in
 
 ### Lazy body load
 
-The `Index` holds only metadata; `Task.Body` is a *relative path*, never the
-prose, which `LoadBody` reads on demand. Metadata diffs per field, prose per
+The `Index` holds only metadata. The prose is at `bodies/<id>.md` — a path the
+id decides, so no shard stores it — and `LoadBody` reads it on demand. Metadata diffs per field, prose per
 task, and long markdown never collapses into an escaped JSON string.
 
 ### Frozen, collision-free random ids
@@ -366,9 +366,9 @@ on one and indexed on another, a panic when a co-writer shortened the list.
 re-marshals the shard after the edit and compares bytes (`App.stampIfChanged`;
 `shardChanged` for the batch paths): equal bytes, no stamp — the `Save` still
 runs, since `Store.Save` writes only changed shards and a path that moved a
-NEIGHBOR (reorder's respace) must persist it. `updated` is the clock `is:stale`,
-`revisit`, `lint`'s reconcile-gap and `ls --since` read, so an idempotent retry
-must not reset it. Boxes obey the same rule (`mutateEpic`); PROSE is the
+NEIGHBOR (a placement's respace) must persist it. `updated` is the clock `is:stale`,
+`revisit`, `lint`'s reconcile-gap and `-q updated:` read, so an idempotent retry
+must not reset it. Epics obey the same rule (`mutateEpic`); PROSE is the
 exception — `note`, `done --note`, a body replacement stamp whenever they
 write the body, which lives outside the shard where the comparison cannot see
 it; a replacement equal to the stored body writes nothing.
@@ -379,14 +379,15 @@ The invariants the funnel keeps, beyond what each verb's `--help` promises:
   clears it; other terminal lanes (`icebox`, `waiting`) leave it alone — *parked
   is not closed*.
 - **Actionable has one definition** (`App.actionable`: in a `[next].lanes` lane,
-  every dep done — deliberately NOT epic-aware), shared by `ls
-  --actionable`, `is:actionable` and `ls --tree`'s ★; `next` inlines it and narrows it further
-  with the active/pinned epic scope (`App.NextScope`), so ★ is a strict superset
-  of what a plain `next` hands out. Lane semantics live in config, never in core.
-- **Epic roll-ups are derived, never stored**, and computed for every box in
+  every dep done — deliberately NOT epic-aware), shared by `-q
+  is:actionable` and `ls`'s ★; `next` inlines it and narrows it further
+  with the active/pinned epic scope (`App.NextScope`) and by who works a task
+  (`QueryOpts.ByAssignee`), so across the board ★ is a superset of what `next`
+  hands out. Lane semantics live in config, never in core.
+- **Epic roll-ups are derived, never stored**, and computed for every epic in
   ONE pass over the full index (`epicMemberStats`) so a read filter cannot
-  under-count a box; `epic` is the GROUPING and `deps` the GATE (a DAG across
-  boxes), so they never nest.
+  under-count an epic; `epic` is the GROUPING and `deps` the GATE (a DAG across
+  epics), so they never nest.
 - **Assets move by one rule** (`asset_hold.go`, shared by archive / unarchive /
   rm): a store loses a file only when nothing remaining there holds it — no
   remaining body shows it, no remaining entity owns it — and a move never
@@ -420,35 +421,40 @@ from a stale read and the later `Save` undid the earlier at exit 0 (t-fvk0:
 - **A wait that runs out** (30s) is the retryable `board-busy`, with nothing
   read or written.
 
-It spans one process, not a session's read and its later write — that gap is
-what `--expect-updated` reports — and not two machines, which meet in `sync`.
+It spans one process, not a session's read and its later write — across that
+gap only the replacement of a whole body loses another writer's change, and
+`edit --expect-updated` refuses it (`stale-read`) — and not two machines,
+which meet in `sync`.
 
-### The session write guard
+### The claim
 
-`internal/app/session_guard.go` mechanizes a rule judgment kept breaking: a
-write from a Claude Code session that touches a repo an EARLIER-started
-session on this machine sits in is refused (exit 2, `session-busy`) while that
-occupant is working, and warned about (`session_warn`) while it is idle. That
-file's header is the canonical description — the repos a write is judged on,
-idle versus busy, what is deliberately unguarded, and the `[session]` modes;
-the decision itself is pure (`core.SessionClashes`), and the registry format
-is read in exactly one package (`internal/claudecode`, its package doc). What
-the funnel keeps:
+The lock orders writes; it does not say who is working a task. The **claim**
+does: `claim {by, until}` on the task shard (`internal/core/claim.go`), taken
+by `furrow claim` under the name in `FURROW_AS` for `core.ClaimTTL` and ended
+by `furrow release`.
 
-- **A refusal leaves every file untouched**: each write path guards before its
-  first write (`TestSessionGuardRefusalLeavesEveryFileUntouched`).
-- **First come, first served**: the earlier session's own writes never clash,
-  so an autonomous session is never stopped by a later watcher.
-- **Never a refusal on a guess**: outside Claude Code (no `CLAUDECODE`) the
-  guard is off, and wherever the facts cannot be read it stands down with one
-  stderr `note: session guard: …` line (`App.sessionSnapshot`; `doctor`
-  reports `session-registry-unreadable`).
-- **`[session]` is the USER-LEVEL config's section and names no agent**
-  (`config.SessionGuard`): another agent is one more `core.SessionRegistry`
-  adapter, never a config change.
-- **The stderr line is news, not noise** (`App.UnheardClashes`): once per
-  session per (occupant, repo), again only when the occupant has been active
-  since; the envelope's `session_warn` carries every clash on every write.
+- **Exclusive against a second claim only.** Every other write goes through
+  and is told the holder (`noteForeignClaims` in `internal/app/claim.go`):
+  most closes on a shared board are a CI job's, and a claim that refused them
+  would stop the footer that closes the task.
+- **Whether it holds is read, never written.** A claim holds until its
+  `until`, on a task in a non-terminal lane. `App.load` settles every index
+  (`Task.SettleClaim`): a claim that does not hold is set aside — out of every
+  view's sight, and still written back as the shard's `claim` — so
+  `Claim != nil` means "held now" everywhere, and only `claim` and `release`
+  change the field. A close that cleared it would conflict, in a sync, with the holder
+  claiming again on another machine.
+- **One value in a merge.** Holder and deadline sit under one shard key, and
+  `mergeClaim` (`internal/core/merge.go`) settles two sides without a
+  conflict, because neither machine can write the other's claim to resolve
+  one: between two names the earlier deadline stays (the claim taken first),
+  one name keeps its later deadline, and a claim outlives a release that never
+  saw it. The side that lost hears it from a sync (`claims_lost`): its own
+  when that one merged, else its next pull — which reports a lost claim, not
+  a lost release (`furrow sync --help`).
+
+It is a statement, not a lock or an assignment: furrow hands out no work with
+it, and `next` orders tasks as before.
 
 ### CLI commands
 
@@ -456,10 +462,11 @@ Registered in [`internal/cli/root.go`](../internal/cli/root.go); each command's
 contract — flags, `--json` shape, exit codes — is its `--help` and README's
 command notes (the README table is generated from this tree), never a copy here:
 
-`init`, `add`, `ls` (alias `list`), `show`, `next`, `brief`, `revisit`, `search`, `stats`,
-`board`, `boards`, `doctor`, `edit`, `note`, `attach`, `done`, `move`, `reorder`,
-`retitle`, `set`, `value`, `effort`, `check`, `dep`, `epic`, `label`, `repo`, `ref`, `review`,
-`apply`, `sync`, `archive`, `unarchive`, `rm`, `tidy`, `migrate`, `upgrade`, `lint`, `config`, `schema`, `version`, `vocab`
+`init`, `add`, `ls`, `show`, `next`, `brief`, `revisit`, `search`, `stats`,
+`board`, `boards`, `doctor`, `claim`, `release`, `edit`, `note`, `reconcile`, `attach`, `done`,
+`move`, `set`,
+`check`, `epic`,
+`apply`, `sync`, `archive`, `unarchive`, `rm`, `tidy`, `upgrade`, `lint`, `config`, `schema`, `version`, `vocab`
 (the hidden `commands` is the README table generator's own).
 
 ### Output, errors, and exit codes
@@ -471,13 +478,15 @@ command notes (the README table is generated from this tree), never a copy here:
   an array and which one object is read off its signature — the rule is
   `furrow --help`'s. CLI JSON uses the shards' encoding.
 - **Read filters resolve through one path.** Every filtering read (`ls`, `next`,
-  `revisit`, `stats`, `search`) takes the same `-l`/`-r`/`-q`/`-e` (`-s` all but
+  `revisit`, `stats`, `search`) takes the same `-l`/`-r`/`-q`/`-e` (`--lane` all but
   `next`/`revisit`, `-n` all but `stats`), and the
-  batch mutators (`set`/`done`/`move`) take `-q`/`-l`/`-r` as a write-side
-  selector resolved through that very path, so `ls <flags>` previews exactly
-  what the write would touch. `-r` is the scope control, `-l` a pure tag filter;
-  a comma is OR within a flag and repeats union (`StringArray`, never
-  double-split). An unknown `-s` lane fails fast (exit 2 + `candidates`, a
+  batch mutators (`set`/`done`/`move`) take `-q` (with `--all-repos`) as a
+  write-side selector resolved through that very path, so `ls --all -q …`
+  previews exactly what the write would touch. `-r` is the scope control (`--all-repos` lifts the
+  scope), `-l` a pure tag filter;
+  within `--lane` or `-l` a comma is OR and repeats union (`StringArray`,
+  never double-split), while `-r` and `-e` take one value each (an OR over
+  several is `-q 'repo:a,b'` / `-q 'epic:a,b'`). An unknown `--lane` value fails fast (exit 2 + `candidates`, a
   closed vocabulary); an unknown `-l` tag matches nothing (open) — unless it
   uniquely names a repo, the did-you-mean guard. `TestRepeatableFlagNotationFrozen`
   freezes which repeatable flags split on comma (identifiers) and which take
@@ -508,26 +517,23 @@ defined twice included, since blanking the header would hand its keys to the
 table above.
 
 Sections and their defaults:
-`[lanes]`, `[next]`, `[priority]`, `[ids]`, `[labels]`, `[archive]`, `[lint]`,
-`[due]`, `[revisit]`, `[review]`, `[alias]`, and the top-level
+`[lanes]`, `[next]`, `[priority]`, `[ids]`, `[archive]`, `[lint]`,
+`[due]`, `[revisit]`, and the top-level
 `mode` and `default_repo`. The keys and per-key reasoning live in the repo-root
 [`config.toml`](../config.toml), the exact file `furrow init` writes and
 check.sh diffs byte-for-byte; `scripts/check-docs-vocab.sh` holds this list to
 `config.TopLevelKeys()`.
 
-`status` is just a lane from `[lanes].order` — the status enum and the sort
+`lane` is just a name from `[lanes].order` — the lane enum and the sort
 rank at once. `mode` is presentation-only (no schema gate, no byte), so it lives
-in `config.toml`, not `meta.json`. `[alias]` expands before cobra dispatch,
-builtin-first (a shadowing alias is inert; `lint` warns `alias-shadow`), and
-command knowledge stays in `internal/cli`, so it needs no port.
+in `config.toml`, not `meta.json`.
 
-### User-level config: central boards and the session guard
+### User-level config: central boards
 
 The user-level `${XDG_CONFIG_HOME:-~/.config}/furrow/config.toml` declares
-central boards as `[[board]]` entries (`path`, `scopes`, `repo`, `label`,
-`auto_filter`, `autocommit`) and the per-machine `[session]` section of the
-[session write guard](#the-session-write-guard) (`guard`, `busy_seconds`;
-`config.LoadGlobal` returns both as one `config.Global`, clamped per key);
+central boards as `[[board]]` entries (`path`, `scopes`, `repo`,
+`auto_filter`, `autocommit`; `config.LoadGlobal` returns them as one
+`config.Global`, clamped per entry);
 its shape and setup are README's ([Central
 board](../README.md#user-level-config-no-per-repo-file)), its per-key reasoning
 the repo-root [`config.global.toml`](../config.global.toml). What lives here is
@@ -549,7 +555,9 @@ the resolution, split to honour the purity rule:
   precedence](../README.md#discovery-precedence).
 
 **Scope vs store.** A `[[board]]` injects a scope repo like a pointer does;
-`auto_filter` decides whether reads filter by it (writes attach regardless).
+`auto_filter` decides whether reads filter by it (`add` reads it regardless:
+the repo a task belongs to, or with an explicit `-r` elsewhere its assignee
+repo).
 The board's own **`default_repo`** is the FALLBACK, applied only when discovery
 ran an arm that declares no scope at all (`FURROW_DIR`, a local `.furrow`) —
 the gate is the ARM, not an empty repo; `app.applyBoardScope`'s doc comment

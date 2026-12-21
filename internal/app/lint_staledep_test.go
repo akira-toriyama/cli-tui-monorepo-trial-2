@@ -15,8 +15,8 @@ func TestLintWarnsUnreconciledDoneDep(t *testing.T) {
 	closed := day(24)
 	// epic last touched on the 20th; its slice shipped on the 24th -> the epic
 	// has not been reconciled since the slice landed.
-	seedTask(t, a, core.Task{ID: "t-epic", Status: "backlog", Deps: []string{"t-slice"}, Updated: day(20)}, "# epic\n")
-	seedTask(t, a, core.Task{ID: "t-slice", Status: "done", Closed: &closed, Updated: day(24)}, "# slice\n")
+	seedTask(t, a, core.Task{ID: "t-epic", Lane: "backlog", Deps: []string{"t-slice"}, Updated: day(20)}, "# epic\n")
+	seedTask(t, a, core.Task{ID: "t-slice", Lane: "done", Closed: &closed, Updated: day(24)}, "# slice\n")
 
 	ps, err := a.Lint()
 	if err != nil {
@@ -29,10 +29,11 @@ func TestLintWarnsUnreconciledDoneDep(t *testing.T) {
 	if core.HasErrors(ps) {
 		t.Errorf("a reconcile gap must not be an error: %+v", ps)
 	}
-	// The finding names the dep and both ways out as commands on THIS task —
-	// a write that clears it, and the close — not a word a reader has to know.
+	// The finding names the dep and every way out as a command on THIS task —
+	// the write that says what changed, the one that records nothing did, and
+	// the close — not a word a reader has to know.
 	for _, p := range problemsWithCode(ps, "reconcile-gap") {
-		for _, want := range []string{"dep t-slice", "`furrow note t-epic", "`furrow done t-epic`"} {
+		for _, want := range []string{"dep t-slice", "`furrow note t-epic", "`furrow reconcile t-epic`", "`furrow done t-epic`"} {
 			if !strings.Contains(p.Msg, want) {
 				t.Errorf("reconcile-gap message %q does not name %q", p.Msg, want)
 			}
@@ -45,8 +46,8 @@ func TestLintNoWarnWhenReconciled(t *testing.T) {
 	closed := day(20)
 	// The slice shipped on the 20th and the epic was touched on the 24th (after)
 	// -> already reconciled, no warn.
-	seedTask(t, a, core.Task{ID: "t-epic", Status: "backlog", Deps: []string{"t-slice"}, Updated: day(24)}, "# epic\n")
-	seedTask(t, a, core.Task{ID: "t-slice", Status: "done", Closed: &closed, Updated: day(20)}, "# slice\n")
+	seedTask(t, a, core.Task{ID: "t-epic", Lane: "backlog", Deps: []string{"t-slice"}, Updated: day(24)}, "# epic\n")
+	seedTask(t, a, core.Task{ID: "t-slice", Lane: "done", Closed: &closed, Updated: day(20)}, "# slice\n")
 
 	ps, err := a.Lint()
 	if err != nil {
@@ -64,9 +65,9 @@ func TestLintNoWarnWhenReconciled(t *testing.T) {
 func TestLintReconcileGapFollowsRevisitWatchLanes(t *testing.T) {
 	seed := func(a *App) {
 		closed := day(24)
-		seedTask(t, a, core.Task{ID: "t-wait", Status: "waiting", Deps: []string{"t-slice"}, Updated: day(20)}, "# wait\n")
-		seedTask(t, a, core.Task{ID: "t-ice", Status: "icebox", Deps: []string{"t-slice"}, Updated: day(20)}, "# ice\n")
-		seedTask(t, a, core.Task{ID: "t-slice", Status: "done", Closed: &closed, Updated: day(24)}, "# slice\n")
+		seedTask(t, a, core.Task{ID: "t-wait", Lane: "waiting", Deps: []string{"t-slice"}, Updated: day(20)}, "# wait\n")
+		seedTask(t, a, core.Task{ID: "t-ice", Lane: "icebox", Deps: []string{"t-slice"}, Updated: day(20)}, "# ice\n")
+		seedTask(t, a, core.Task{ID: "t-slice", Lane: "done", Closed: &closed, Updated: day(24)}, "# slice\n")
 	}
 
 	a := newApp()

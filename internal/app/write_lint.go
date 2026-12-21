@@ -14,10 +14,12 @@ import (
 // "before" worth comparing: Init stamping an empty store, and upgrade's
 // layout rewrite. A writer that never went through load() (none today) gets
 // its snapshot here, best effort. It is also where a write's notes become
-// printable (landWriteNotes): a note about a result waits for the save.
+// printable (landWriteNotes): a note about a result waits for the save — and
+// where a write to a task someone else holds is told so (noteForeignClaims).
 func (a *App) saveIndex(idx *core.Index) error {
 	if a.preWrite == nil {
 		if before, err := a.Store.Load(); err == nil {
+			a.settleClaims(before)
 			a.preWrite = before
 		}
 	}
@@ -26,22 +28,28 @@ func (a *App) saveIndex(idx *core.Index) error {
 	if err != nil {
 		return err
 	}
+	a.noteForeignClaims(idx)
+	// A write that moved a lane moved what its claim answers: a close ends
+	// it, a reopen inside its deadline brings it back.
+	a.settleClaims(idx)
+	a.noteRevivedClaims(idx)
 	a.postWrite = idx
 	return nil
 }
 
-// saveEpic is saveIndex's box twin: the one write of a box shard this package
+// saveEpic is saveIndex's epic twin: the one write of an epic shard this package
 // makes (upgrade's layout rewrite aside, which has no "before"). The first
-// call snapshots the boxes as they still stand on disk; every call folds the
-// box it wrote into the "after" set in memory — never a re-read, so a
+// call snapshots the epics as they still stand on disk; every call folds the
+// epic it wrote into the "after" set in memory — never a re-read, so a
 // co-located writer landing in between is not blamed on this command. Without
-// this, a write that changed only a box was not compared at all: the first
-// `epic add` on a board put every unfiled task into epic-required, and the
-// note README promises for "every rule" stayed silent (t-dhzm).
+// this, a write that changed only an epic was not compared at all: the first
+// `epic add` on a board that requires an epic ([lint].epic_required) put every
+// unfiled task into epic-required, and the note README promises for "every
+// rule" stayed silent (t-dhzm).
 func (a *App) saveEpic(e *core.Epic) error {
 	if !a.epicsWritten {
-		// Non-nil even for a board with no box yet: nil is "no snapshot", and
-		// the board's FIRST box is exactly the write that must be compared.
+		// Non-nil even for a board with no epic yet: nil is "no snapshot", and
+		// the board's FIRST epic is exactly the write that must be compared.
 		if before, err := a.Store.LoadEpics(); err == nil {
 			a.preEpics = append([]core.Epic{}, before...)
 			a.postEpics = append([]core.Epic{}, before...)
@@ -68,13 +76,13 @@ func (a *App) saveEpic(e *core.Epic) error {
 // NewLintErrors returns the lint ERRORS this App's writes created: lintIndex,
 // leveled by the board's policy exactly as Lint levels it, run over the board
 // as it stood before the first write and as this App last wrote it — tasks
-// AND boxes, each side taken from the write funnels (saveIndex, saveEpic) and
+// AND epics, each side taken from the write funnels (saveIndex, saveEpic) and
 // read from disk once only for the half this process never wrote. An error
 // is new when it is about a task (or board-level id) the earlier board had no
 // error of that code about (errorMembers), so touching a task that was
 // already in error says nothing, while a write that puts a DIFFERENT task in
 // error (reopening a dep its dependent sits ready on, or declaring the
-// board's first box) is caught. "After" is what this process saved, not a
+// board's first epic) is caught. "After" is what this process saved, not a
 // re-read, so a co-located writer landing in between is never blamed on this
 // command. nil when nothing was written.
 //

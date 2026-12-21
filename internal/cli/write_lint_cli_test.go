@@ -15,23 +15,29 @@ func TestWriteNamesTheLintErrorItCreates(t *testing.T) {
 	blocker := addTask(t, "blocker")
 	waiter := addTask(t, "waiter", "--dep", blocker)
 
-	_, se, code := runSplit(t, "set", waiter, "-s", "ready")
+	_, se, code := runSplit(t, "set", waiter, "--lane", "ready")
 	if code != 0 || !strings.Contains(se, "note: this write raised lint error ready-blocked on "+waiter+": ") || !strings.Contains(se, blocker) {
-		t.Errorf("set -s ready over an open dep: exit %d, want the ready-blocked note naming %s:\n%s", code, blocker, se)
+		t.Errorf("set --lane ready over an open dep: exit %d, want the ready-blocked note naming %s:\n%s", code, blocker, se)
 	}
 	// Touching a task that was already in error is not a new finding.
-	if _, se, _ = runSplit(t, "value", waiter, "3"); strings.Contains(se, "lint error") {
+	if _, se, _ = runSplit(t, "set", waiter, "--value", "3"); strings.Contains(se, "lint error") {
 		t.Errorf("a write on an already-blocked task must stay quiet:\n%s", se)
 	}
 
-	edge := addTask(t, "edge", "-s", "ready")
-	if _, se, _ = runSplit(t, "dep", edge, blocker); !strings.Contains(se, "raised lint error ready-blocked on "+edge) {
+	edge := addTask(t, "edge", "--lane", "ready")
+	if _, se, _ = runSplit(t, "set", edge, "--add-dep", blocker); !strings.Contains(se, "raised lint error ready-blocked on "+edge) {
 		t.Errorf("a dep edge onto a ready task must name the error it creates:\n%s", se)
 	}
 
-	_, se, _ = runSplit(t, "add", "late", "--due", dayOffset(t, -3))
+	// A finding that ships as a warn is not noted; raised to an error by the
+	// board it is.
+	if _, se, _ = runSplit(t, "add", "late", "--due", dayOffset(t, -3)); strings.Contains(se, "lint error") {
+		t.Errorf("due-overdue ships as a warn and must not be noted as an error:\n%s", se)
+	}
+	mustRun(t, "config", "set", "lint.severity.due-overdue", "error")
+	_, se, _ = runSplit(t, "add", "later still", "--due", dayOffset(t, -3))
 	if !strings.Contains(se, "raised lint error due-overdue on ") {
-		t.Errorf("add --due in the past must name due-overdue:\n%s", se)
+		t.Errorf("add --due in the past must name due-overdue once the board raises it:\n%s", se)
 	}
 
 	// The error can land on a task the command never named: reopening a done
@@ -39,7 +45,7 @@ func TestWriteNamesTheLintErrorItCreates(t *testing.T) {
 	dep := addTask(t, "dep")
 	dependent := addTask(t, "dependent", "--dep", dep)
 	mustRun(t, "done", dep)
-	mustRun(t, "set", dependent, "-s", "ready")
+	mustRun(t, "set", dependent, "--lane", "ready")
 	if _, se, _ = runSplit(t, "move", dep, "backlog"); !strings.Contains(se, "raised lint error ready-blocked on "+dependent) {
 		t.Errorf("reopening a done dep must name the dependent it blocks:\n%s", se)
 	}
@@ -57,18 +63,20 @@ func TestWriteNamesTheLintErrorItCreates(t *testing.T) {
 func TestWriteLintNoteFollowsTheBoardPolicy(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
-	mustRun(t, "config", "set", "lint.severity.due-overdue", "warn")
-	if _, se, _ := runSplit(t, "add", "late", "--due", dayOffset(t, -3)); strings.Contains(se, "lint error") {
-		t.Errorf("a re-leveled due-overdue must not be noted as an error:\n%s", se)
-	}
 	blocker := addTask(t, "blocker")
 	waiter := addTask(t, "waiter", "--dep", blocker)
-	if _, se, _ := runSplit(t, "set", waiter, "-s", "ready"); !strings.Contains(se, "raised lint error ready-blocked on "+waiter) {
+	if _, se, _ := runSplit(t, "set", waiter, "--lane", "ready"); !strings.Contains(se, "raised lint error ready-blocked on "+waiter) {
 		t.Errorf("an error the policy leaves alone is still noted:\n%s", se)
 	}
+	mustRun(t, "config", "set", "lint.severity.ready-blocked", "warn")
+	demoted := addTask(t, "demoted", "--dep", blocker)
+	if _, se, code := runSplit(t, "set", demoted, "--lane", "ready"); code != 0 || strings.Contains(se, "lint error") {
+		t.Errorf("a re-leveled ready-blocked must not be noted as an error (exit %d):\n%s", code, se)
+	}
+	mustRun(t, "config", "set", "lint.severity.ready-blocked", "error")
 	mustRun(t, "config", "set", "lint.ignore_codes", "ready-blocked")
 	other := addTask(t, "other", "--dep", blocker)
-	if _, se, _ := runSplit(t, "set", other, "-s", "ready"); strings.Contains(se, "lint error") {
+	if _, se, _ := runSplit(t, "set", other, "--lane", "ready"); strings.Contains(se, "lint error") {
 		t.Errorf("an ignored code must not be noted:\n%s", se)
 	}
 }
@@ -97,35 +105,36 @@ func TestWriteLintNoteSurvivesAFailedCommand(t *testing.T) {
 	first := addTask(t, "first", "--dep", blocker)
 	second := addTask(t, "second", "--dep", blocker)
 
-	_, se, code := runSplitIn(t, "SetStatus-task: "+first+" ready\nSetStatus-task: "+second+" ready\n", "apply", "--on", "merge")
+	_, se, code := runSplitIn(t, "SetLane-task: "+first+" ready\nSetLane-task: "+second+" ready\n", "apply", "--on", "merge")
 	if code != 0 || !strings.Contains(se, "raised lint error ready-blocked on "+first) || !strings.Contains(se, "raised lint error ready-blocked on "+second) {
 		t.Errorf("two writes in one command: both errors named (exit %d):\n%s", code, se)
 	}
 
 	third := addTask(t, "third", "--dep", blocker)
-	_, se, code = runSplitIn(t, "SetStatus-task: "+third+" ready\nSetStatus-task: t-nope0 ready\n", "apply", "--on", "merge")
+	_, se, code = runSplitIn(t, "SetLane-task: "+third+" ready\nSetLane-task: t-nope0 ready\n", "apply", "--on", "merge")
 	if code == 0 || !strings.Contains(se, "raised lint error ready-blocked on "+third) {
 		t.Errorf("a failed command whose first write landed must still name its error (exit %d):\n%s", code, se)
 	}
 }
 
-// The note covers a write that changes only a BOX: the board's first `epic
-// add` puts every unfiled task into epic-required (the rule only fires once
-// a box exists), and the writer heard nothing — the comparison skipped a
-// write that left the task index alone.
+// The note covers a write that changes only a EPIC: on a board that requires an
+// epic, the first `epic add` puts every unfiled task into epic-required (the
+// rule only fires once an epic exists), and the writer heard nothing — the
+// comparison skipped a write that left the task index alone.
 func TestWriteNamesTheLintErrorABoxWriteCreates(t *testing.T) {
 	freezeClock(t)
 	initStore(t)
+	mustRun(t, "config", "set", "lint.epic_required", "true")
 	x := addTask(t, "x")
 	if out, code := run(t, "lint"); code != 0 {
-		t.Fatalf("a board with no box has no epic-required: %d\n%s", code, out)
+		t.Fatalf("a board with no epic has no epic-required: %d\n%s", code, out)
 	}
-	_, se, code := runSplit(t, "epic", "add", "first box")
+	_, se, code := runSplit(t, "epic", "add", "first epic")
 	if code != 0 || !strings.Contains(se, "note: this write raised lint error epic-required on "+x+": ") {
 		t.Errorf("the first epic add must name the epic-required it raised on %s (exit %d):\n%s", x, code, se)
 	}
-	// A second box changes nothing for x: no new error, no note.
-	if _, se, _ := runSplit(t, "epic", "add", "second box"); strings.Contains(se, "lint error") {
-		t.Errorf("a box write that creates no new error must stay quiet:\n%s", se)
+	// A second epic changes nothing for x: no new error, no note.
+	if _, se, _ := runSplit(t, "epic", "add", "second epic"); strings.Contains(se, "lint error") {
+		t.Errorf("an epic write that creates no new error must stay quiet:\n%s", se)
 	}
 }

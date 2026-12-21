@@ -10,18 +10,18 @@ import (
 // A repeated -q ANDs the queries (the grammar's own "repeat = AND"); a second
 // -q used to replace the first in silence, which on a write selector widened
 // the target set. A repeated -r or -e is refused, naming the -q spelling of an
-// OR — one repo and one box is what a read scopes to.
+// OR — one repo and one epic is what a read scopes to.
 func TestRepeatedQueryFlagsAndOrRefuse(t *testing.T) {
 	initStore(t)
-	both := addTask(t, "both", "-l", "bug", "-s", "backlog", "-r", "o/a")
-	addTask(t, "label only", "-l", "bug", "-s", "ready", "-r", "o/a")
-	addTask(t, "lane only", "-s", "backlog", "-r", "o/b")
+	both := addTask(t, "both", "-l", "bug", "--lane", "backlog", "-r", "o/a")
+	addTask(t, "label only", "-l", "bug", "--lane", "ready", "-r", "o/a")
+	addTask(t, "lane only", "--lane", "backlog", "-r", "o/b")
 
-	if ids := qIDs2(t, "ls", "-q", "label:bug", "-q", "status:backlog"); strings.Join(ids, ",") != both {
+	if ids := qIDs2(t, "ls", "-q", "label:bug", "-q", "lane:backlog"); strings.Join(ids, ",") != both {
 		t.Errorf("ls -q a -q b must AND the queries, got %v", ids)
 	}
 	// The write selector previews the SAME set.
-	out, code := run(t, "--json", "done", "-r", "", "-q", "label:bug", "-q", "status:backlog")
+	out, code := run(t, "--json", "done", "--all-repos", "-q", "label:bug", "-q", "lane:backlog")
 	if code != 0 || strings.Count(out, `"id": "`) != 1 || !strings.Contains(out, both) {
 		t.Errorf("done -q a -q b must preview the AND set only (exit %d):\n%s", code, out)
 	}
@@ -31,9 +31,6 @@ func TestRepeatedQueryFlagsAndOrRefuse(t *testing.T) {
 		if fe == nil || fe.Code != core.CodeValidation || !strings.Contains(fe.Msg, "-q '") {
 			t.Errorf("ls %s x %s y must be refused naming the -q OR spelling, got %+v", flag, flag, fe)
 		}
-	}
-	if fe, _ := runErr(t, "done", "-r", "o/a", "-r", "o/b", "-q", "label:bug"); fe == nil || fe.Code != core.CodeValidation {
-		t.Errorf("a write selector with -r twice must be refused, got %+v", fe)
 	}
 	if ids := qIDs2(t, "ls", "-r", "o/b"); len(ids) != 1 {
 		t.Errorf("a single -r still scopes: %v", ids)

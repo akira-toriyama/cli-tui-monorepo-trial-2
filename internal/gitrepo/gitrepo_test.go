@@ -323,6 +323,49 @@ func TestAheadBehind(t *testing.T) {
 		}
 	})
 
+	// A repository that has not been pushed yet has no upstream to compare
+	// against, in git's two other wordings for it: "no such branch" (no commits,
+	// no upstream configured) and "ambiguous argument '@{u}'" (a clone of an
+	// empty remote: the upstream is configured and names no ref). Both were
+	// git-failed, which doctor and board printed as "unavailable" (t-g0s9).
+	notPushed := func(t *testing.T, dir string) {
+		t.Helper()
+		r, err := Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tracked, err := r.HasUpstream(ctx); err != nil || tracked {
+			t.Errorf("HasUpstream = %t, %v; want false, nil", tracked, err)
+		}
+		if ahead, behind, hasUpstream, err := r.AheadBehind(ctx); err != nil || hasUpstream || ahead != 0 || behind != 0 {
+			t.Errorf("AheadBehind = %d/%d/%t, %v; want 0/0/false, nil", ahead, behind, hasUpstream, err)
+		}
+	}
+	t.Run("a repo with no commits has no upstream", func(t *testing.T) {
+		dir := t.TempDir()
+		gittest.RunGit(t, git, dir, "init", "-q", "-b", "main")
+		notPushed(t, dir)
+	})
+	t.Run("a clone of an empty remote has no upstream until its first push", func(t *testing.T) {
+		origin := t.TempDir()
+		gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
+		dir := filepath.Join(t.TempDir(), "c")
+		gittest.RunGit(t, git, filepath.Dir(dir), "clone", "-q", origin, dir)
+		gittest.RunGit(t, git, dir, "config", "user.name", "t")
+		gittest.RunGit(t, git, dir, "config", "user.email", "t@e")
+		notPushed(t, dir) // no commit yet
+		gittest.RunGit(t, git, dir, "commit", "-q", "--allow-empty", "-m", "first")
+		notPushed(t, dir) // a commit, never pushed
+		gittest.RunGit(t, git, dir, "push", "-q", "-u", "origin", "main")
+		r, err := Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tracked, err := r.HasUpstream(ctx); err != nil || !tracked {
+			t.Errorf("after the first push HasUpstream = %t, %v; want true, nil", tracked, err)
+		}
+	})
+
 	t.Run("counts local commits as ahead and fetched ones as behind", func(t *testing.T) {
 		origin := t.TempDir()
 		gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
@@ -416,7 +459,7 @@ func TestPushCarriesHookStderrInDetails(t *testing.T) {
 
 	hook := filepath.Join(dir, ".git", "hooks", "pre-push")
 	script := "#!/bin/sh\n" +
-		"echo 'error  epic-required: t-xxxxx is filed under no box' >&2\n" +
+		"echo 'error  epic-required: t-xxxxx is filed under no epic' >&2\n" +
 		"echo 'pre-push: projects lint found errors' >&2\n" +
 		"echo 'escape hatch: git push --no-verify' >&2\n" +
 		"exit 1\n"
@@ -458,7 +501,7 @@ func TestPushCarriesHookStderrInDetails(t *testing.T) {
 // server refusing a compare-and-swap push because another client landed on the
 // same old tip — is worded `[remote rejected] … (incorrect old value provided)`,
 // with neither "[rejected]" nor "non-fast-forward" in it. It used to be a
-// terminal git-failed that sync-task-status.yml never retried (t-3t68).
+// terminal git-failed that sync-task-lane.yml never retried (t-3t68).
 func TestIsNonFastForwardWordings(t *testing.T) {
 	for _, tc := range []struct {
 		stderr string
@@ -478,24 +521,33 @@ func TestIsNonFastForwardWordings(t *testing.T) {
 	}
 }
 
-// AddedLines feeds the activation-switch disclosure, so it must read the diff
-// the same way under any operator git config: with diff.noprefix (and
-// mnemonicPrefix) set, the file header used to come out as `+++ <path>`, fall
-// into the "/dev/null" branch, and every added line after it was dropped. A
-// body line that itself begins with `++` renders as `+++…` and must be content,
-// not a header (t-3t68).
-func TestAddedLinesIgnoresOperatorDiffPrefixConfig(t *testing.T) {
+// The reads behind sync's switch disclosure — which files the unpushed
+// commits moved (ChangedFiles against @{upstream}) and a file's bytes on
+// either side (FileAt) — must answer the same under any operator git config.
+// The disclosure once read a patch, and diff.noprefix, diff.mnemonicPrefix and
+// `color.ui = always` each silenced it (t-3t68); the forms read now are not
+// touched by them, and this holds that.
+func TestUnpushedChangesReadTheSameUnderOperatorDiffConfig(t *testing.T) {
 	git := gittest.GitOrSkip(t)
 	origin := t.TempDir()
 	gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
 	seed := initRepo(t, git)
+	shard := filepath.Join(seed, "epic.json")
+	if err := os.WriteFile(shard, []byte("{\"active\": false}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.RunGit(t, git, seed, "add", "-A")
+	gittest.RunGit(t, git, seed, "commit", "-q", "-m", "published")
 	gittest.RunGit(t, git, seed, "remote", "add", "origin", origin)
 	gittest.RunGit(t, git, seed, "push", "-q", "-u", "origin", "main")
-	gittest.RunGit(t, git, seed, "config", "diff.noprefix", "true")
-	gittest.RunGit(t, git, seed, "config", "diff.mnemonicPrefix", "true")
+	for _, kv := range [][2]string{{"diff.noprefix", "true"}, {"diff.mnemonicPrefix", "true"}, {"color.ui", "always"}} {
+		gittest.RunGit(t, git, seed, "config", kv[0], kv[1])
+	}
 
-	body := filepath.Join(seed, "notes.md")
-	if err := os.WriteFile(body, []byte("++ looks like a header\n2026-09-15 activated\n"), 0o644); err != nil {
+	if err := os.WriteFile(shard, []byte("{\"active\": true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "new.json"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gittest.RunGit(t, git, seed, "add", "-A")
@@ -505,13 +557,17 @@ func TestAddedLinesIgnoresOperatorDiffPrefixConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := r.AddedLines(context.Background(), ".")
-	want := []AddedLine{
-		{Path: "notes.md", Text: "++ looks like a header"},
-		{Path: "notes.md", Text: "2026-09-15 activated"},
-	}
+	ctx := context.Background()
+	got := r.ChangedFiles(ctx, "@{upstream}", "HEAD", ".")
+	want := []FileChange{{Status: 'M', Path: "epic.json"}, {Status: 'A', Path: "new.json"}}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("AddedLines under diff.noprefix = %+v, want %+v", got, want)
+		t.Errorf("ChangedFiles(@{upstream}..HEAD) = %+v, want %+v", got, want)
+	}
+	if before, after := string(r.FileAt(ctx, "@{upstream}", "epic.json")), string(r.FileAt(ctx, "HEAD", "epic.json")); before != "{\"active\": false}\n" || after != "{\"active\": true}\n" {
+		t.Errorf("FileAt: upstream %q, HEAD %q; want the published and the unpushed bytes", before, after)
+	}
+	if got := r.FileAt(ctx, "@{upstream}", "new.json"); got != nil {
+		t.Errorf("FileAt of a file the upstream lacks = %q, want nil", got)
 	}
 }
 
@@ -606,4 +662,79 @@ func TestMergeBase(t *testing.T) {
 	if got := r.MergeBase(ctx, "left", "island"); got != "" {
 		t.Errorf("MergeBase of unrelated histories = %q, want empty", got)
 	}
+}
+
+// isNoUpstream answers for git's own "there is no upstream" wordings only. A
+// revision git cannot resolve decides nothing by its wording — not even
+// `@{u}`, which upstreamNotPushedYet checks against the remote's refs — and
+// every other failure stays an error.
+func TestIsNoUpstreamReadsOnlyTheUpstreamAnswers(t *testing.T) {
+	for stderr, want := range map[string]bool{
+		"fatal: no upstream configured for branch 'main'":                                     true,
+		"fatal: HEAD does not point to a branch":                                              true,
+		"fatal: no such branch: 'main'":                                                       true,
+		"fatal: ambiguous argument '@{u}': unknown revision or path not in the working tree.": false,
+		"fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.": false,
+		"fatal: not a git repository (or any of the parent directories): .git":                false,
+		"fatal: bad object HEAD":                                                              false,
+		"":                                                                                    false,
+	} {
+		if got := isNoUpstream(stderr); got != want {
+			t.Errorf("isNoUpstream(%q) = %t, want %t", stderr, got, want)
+		}
+	}
+}
+
+// "ambiguous argument '@{u}'" is also what git says when the upstream is
+// damaged or gone, and "no upstream" must never paper over either: sync would
+// answer `git push -u`, which fails against a remote that has moved on, or
+// recreates a branch someone removed. Only a remote that lists no ref at all
+// is "not pushed yet".
+func TestAnUpstreamThatIsDamagedOrGoneStaysAnError(t *testing.T) {
+	git := gittest.GitOrSkip(t)
+	ctx := context.Background()
+	pushed := func(t *testing.T) (origin, dir string) {
+		t.Helper()
+		origin = t.TempDir()
+		gittest.RunGit(t, git, origin, "init", "-q", "--bare", "-b", "main")
+		seed := initRepo(t, git)
+		gittest.RunGit(t, git, seed, "remote", "add", "origin", origin)
+		gittest.RunGit(t, git, seed, "push", "-q", "-u", "origin", "main")
+		dir = filepath.Join(t.TempDir(), "c")
+		gittest.RunGit(t, git, filepath.Dir(dir), "clone", "-q", origin, dir)
+		return origin, dir
+	}
+	stillAnError := func(t *testing.T, dir string) {
+		t.Helper()
+		r, err := Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tracked, err := r.HasUpstream(ctx); err == nil || core.ExitCode(err) != int(core.CodeInternal) {
+			t.Errorf("HasUpstream = %t, %v; want git-failed", tracked, err)
+		}
+		if _, _, hasUpstream, err := r.AheadBehind(ctx); err == nil || hasUpstream {
+			t.Errorf("AheadBehind = hasUpstream %t, %v; want an error", hasUpstream, err)
+		}
+	}
+
+	t.Run("a tracking ref that is damaged", func(t *testing.T) {
+		_, dir := pushed(t)
+		// A zero-length loose ref: what a power loss leaves. The clone's ref may
+		// be packed, so write the loose file that shadows it.
+		ref := filepath.Join(dir, ".git", "refs", "remotes", "origin", "main")
+		if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ref, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stillAnError(t, dir)
+	})
+	t.Run("an upstream branch renamed on the remote and pruned here", func(t *testing.T) {
+		origin, dir := pushed(t)
+		gittest.RunGit(t, git, origin, "branch", "-m", "main", "trunk")
+		gittest.RunGit(t, git, dir, "fetch", "-q", "--prune")
+		stillAnError(t, dir)
+	})
 }

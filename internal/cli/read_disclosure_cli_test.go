@@ -33,16 +33,16 @@ func TestSearch_ScopeHidesDraftsHint(t *testing.T) {
 	if strings.Contains(so, "nix draft ball") {
 		t.Errorf("the draft must be hidden from the scoped search:\n%s", so)
 	}
-	if !strings.Contains(se, "draft(s) hidden") || !strings.Contains(se, "-r ''") {
-		t.Errorf("stderr should disclose the hidden draft with the -r '' remedy, got:\n%s", se)
+	if !strings.Contains(se, "draft(s) hidden") || !strings.Contains(se, "--all-repos") {
+		t.Errorf("stderr should disclose the hidden draft with the --all-repos remedy, got:\n%s", se)
 	}
 
-	so, se = mustSplit(t, "search", "nix", "-r", "")
+	so, se = mustSplit(t, "search", "nix", "--all-repos")
 	if !strings.Contains(so, "nix draft ball") {
-		t.Errorf("-r '' should surface the draft:\n%s", so)
+		t.Errorf("--all-repos should surface the draft:\n%s", so)
 	}
 	if strings.Contains(se, "draft(s) hidden") {
-		t.Errorf("-r '' must not re-hint, stderr:\n%s", se)
+		t.Errorf("--all-repos must not re-hint, stderr:\n%s", se)
 	}
 
 	// A search whose drafts do not match the term stays quiet.
@@ -108,9 +108,9 @@ func TestUnknownRepoCarriesCandidates(t *testing.T) {
 // (a bare array) is untouched.
 func TestCapDisclosure(t *testing.T) {
 	initStore(t)
-	addTask(t, "alpha", "-s", "ready")
-	addTask(t, "beta", "-s", "ready")
-	addTask(t, "gamma", "-s", "ready")
+	addTask(t, "alpha", "--lane", "ready")
+	addTask(t, "beta", "--lane", "ready")
+	addTask(t, "gamma", "--lane", "ready")
 
 	for _, args := range [][]string{
 		{"ls", "-n", "1"},
@@ -142,8 +142,8 @@ func TestCapDisclosure(t *testing.T) {
 // ls --tree -n caps GROUPS; the disclosure says so in the same stderr shape.
 func TestCapDisclosure_TreeGroups(t *testing.T) {
 	initStore(t)
-	mustRun(t, "epic", "add", "box one")
-	mustRun(t, "epic", "add", "box two")
+	mustRun(t, "epic", "add", "epic one")
+	mustRun(t, "epic", "add", "epic two")
 	addTask(t, "unfiled")
 
 	_, se := mustSplit(t, "ls", "--tree", "-n", "1")
@@ -155,8 +155,8 @@ func TestCapDisclosure_TreeGroups(t *testing.T) {
 // epic ls -n discloses like every other read.
 func TestCapDisclosure_EpicLs(t *testing.T) {
 	initStore(t)
-	mustRun(t, "epic", "add", "box one")
-	mustRun(t, "epic", "add", "box two")
+	mustRun(t, "epic", "add", "epic one")
+	mustRun(t, "epic", "add", "epic two")
 
 	_, se := mustSplit(t, "epic", "ls", "-n", "1")
 	if !strings.Contains(se, "showing 1 of 2 (-n)") {
@@ -166,29 +166,29 @@ func TestCapDisclosure_EpicLs(t *testing.T) {
 
 // epic ls obeys the board scope like every task read (it was the one read
 // whose population ignored it — same cwd, and brief's epic header disagreed),
-// discloses what the scope hid, and -r "" escapes to the whole board.
+// discloses what the scope hid, and --all-repos escapes to the whole board.
 func TestEpicLs_BoardScopeAppliesAndDiscloses(t *testing.T) {
 	_, _ = pointerRepoLayout(t)
-	mustRun(t, "epic", "add", "demo box", "-r", "me/demo")
-	mustRun(t, "epic", "add", "other box", "-r", "me/other")
+	mustRun(t, "epic", "add", "demo epic", "-r", "me/demo")
+	mustRun(t, "epic", "add", "other epic", "-r", "me/other")
 
 	so, se := mustSplit(t, "epic", "ls")
-	if !strings.Contains(so, "demo box") {
-		t.Errorf("in-scope box missing:\n%s", so)
+	if !strings.Contains(so, "demo epic") {
+		t.Errorf("in-scope epic missing:\n%s", so)
 	}
-	if strings.Contains(so, "other box") {
-		t.Errorf("the board scope must filter the other repo's box:\n%s", so)
+	if strings.Contains(so, "other epic") {
+		t.Errorf("the board scope must filter the other repo's epic:\n%s", so)
 	}
-	if !strings.Contains(se, "box(es) outside me/demo hidden") || !strings.Contains(se, "-r ''") {
-		t.Errorf("stderr should disclose the hidden box(es) with the -r '' remedy, got:\n%s", se)
+	if !strings.Contains(se, "epic(s) outside me/demo hidden") || !strings.Contains(se, "--all-repos") {
+		t.Errorf("stderr should disclose the hidden epic(s) with the --all-repos remedy, got:\n%s", se)
 	}
 
-	so, se = mustSplit(t, "epic", "ls", "-r", "")
-	if !strings.Contains(so, "demo box") || !strings.Contains(so, "other box") {
-		t.Errorf("-r '' should list the whole board:\n%s", so)
+	so, se = mustSplit(t, "epic", "ls", "--all-repos")
+	if !strings.Contains(so, "demo epic") || !strings.Contains(so, "other epic") {
+		t.Errorf("--all-repos should list the whole board:\n%s", so)
 	}
 	if strings.Contains(se, "hidden") {
-		t.Errorf("-r '' must not re-hint, stderr:\n%s", se)
+		t.Errorf("--all-repos must not re-hint, stderr:\n%s", se)
 	}
 }
 
@@ -196,20 +196,20 @@ func TestEpicLs_BoardScopeAppliesAndDiscloses(t *testing.T) {
 // repeated); the old single-token match silently dropped the second value.
 func TestEpicLs_LabelCommaOR(t *testing.T) {
 	initStore(t)
-	mustRun(t, "epic", "add", "box a", "-l", "aa")
-	mustRun(t, "epic", "add", "box b", "-l", "bb")
-	mustRun(t, "epic", "add", "box c", "-l", "cc")
+	mustRun(t, "epic", "add", "epic a", "-l", "aa")
+	mustRun(t, "epic", "add", "epic b", "-l", "bb")
+	mustRun(t, "epic", "add", "epic c", "-l", "cc")
 
 	so, _ := mustSplit(t, "epic", "ls", "-l", "aa,bb")
-	if !strings.Contains(so, "box a") || !strings.Contains(so, "box b") {
-		t.Errorf("-l aa,bb should OR both boxes:\n%s", so)
+	if !strings.Contains(so, "epic a") || !strings.Contains(so, "epic b") {
+		t.Errorf("-l aa,bb should OR both epics:\n%s", so)
 	}
-	if strings.Contains(so, "box c") {
+	if strings.Contains(so, "epic c") {
 		t.Errorf("-l aa,bb must still filter:\n%s", so)
 	}
 
 	so, _ = mustSplit(t, "epic", "ls", "-l", "aa", "-l", "bb")
-	if !strings.Contains(so, "box a") || !strings.Contains(so, "box b") {
+	if !strings.Contains(so, "epic a") || !strings.Contains(so, "epic b") {
 		t.Errorf("repeated -l should union:\n%s", so)
 	}
 }
@@ -244,10 +244,10 @@ func elsewhereBoard(t *testing.T) {
 }
 
 // elsewhereScoped is the stderr of a scoped `search otter` on elsewhereBoard.
-const elsewhereScoped = "note: 1 draft(s) hidden — furrow search ... -r '' includes them\n" +
-	"note: 2 task(s) outside me/demo hidden — furrow search ... -r ''\n" +
-	"note: 2 archived task(s) also match — furrow search ... -r '' --archived\n" +
-	"note: 2 epic(s) also match — furrow epic search ... -r ''\n"
+const elsewhereScoped = "note: 1 draft(s) hidden — furrow search ... --all-repos includes them" + draftRepoRemedy + "\n" +
+	"note: 2 task(s) outside me/demo hidden — furrow search ... --all-repos\n" +
+	"note: 2 archived task(s) also match — furrow search ... --all-repos --archived\n" +
+	"note: 2 epic(s) also match — furrow epic search ... --all-repos\n"
 
 // A search counts on stderr the hits it left elsewhere (t-dn3g): the tasks the
 // repo scope hid (drafts keep their own note), the other task store, and the
@@ -256,9 +256,9 @@ const elsewhereScoped = "note: 1 draft(s) hidden — furrow search ... -r '' inc
 func TestSearch_CountsHitsElsewhere(t *testing.T) {
 	elsewhereBoard(t)
 	const (
-		drafts   = "note: 1 draft(s) hidden — furrow search ... -r '' includes them\n"
-		archived = "note: 2 archived task(s) also match — furrow search ... -r '' --archived\n"
-		epics    = "note: 2 epic(s) also match — furrow epic search ... -r ''\n"
+		drafts   = "note: 1 draft(s) hidden — furrow search ... --all-repos includes them" + draftRepoRemedy + "\n"
+		archived = "note: 2 archived task(s) also match — furrow search ... --all-repos --archived\n"
+		epics    = "note: 2 epic(s) also match — furrow epic search ... --all-repos\n"
 	)
 	cases := []struct {
 		name   string
@@ -267,21 +267,21 @@ func TestSearch_CountsHitsElsewhere(t *testing.T) {
 		stderr string
 	}{
 		{"scoped", []string{"search", "otter"}, []string{"otter demo"}, elsewhereScoped},
-		{"the whole board", []string{"search", "otter", "-r", ""},
+		{"the whole board", []string{"search", "otter", "--all-repos"},
 			[]string{"otter demo", "otter other one", "otter other two", "otter draft"}, archived + epics},
 		{"the archive, which notes the hot board", []string{"search", "otter", "--archived"}, []string{"otter retired from me/demo"},
-			"note: 1 archived task(s) outside me/demo hidden — furrow search ... -r ''\n" +
-				"note: 4 task(s) on the hot board also match — furrow search ... -r '' without --archived\n" +
-				"note: 2 epic(s) also match — furrow epic search ... -r '' without --archived\n"},
+			"note: 1 archived task(s) outside me/demo hidden — furrow search ... --all-repos\n" +
+				"note: 4 task(s) on the hot board also match — furrow search ... --all-repos without --archived\n" +
+				"note: 2 epic(s) also match — furrow epic search ... --all-repos without --archived\n"},
 		{"the scope count is uncapped", []string{"search", "otter", "-r", "me/other", "-n", "1"}, []string{"otter other one"},
-			drafts + "note: 1 task(s) outside me/other hidden — furrow search ... -r ''\n" + "note: showing 1 of 2 (-n)\n" + archived + epics},
+			drafts + "note: 1 task(s) outside me/other hidden — furrow search ... --all-repos\n" + "note: showing 1 of 2 (-n)\n" + archived + epics},
 		{"-l applies to every store", []string{"search", "otter", "-l", "river"}, nil,
-			"note: 1 task(s) outside me/demo hidden — furrow search ... -r ''\n" +
-				"note: 1 archived task(s) also match — furrow search ... -r '' --archived\n" +
-				"note: 1 epic(s) also match — furrow epic search ... -r ''\n"},
-		{"-s narrows the archive and drops the epics", []string{"search", "otter", "-s", "done"}, nil, archived},
+			"note: 1 task(s) outside me/demo hidden — furrow search ... --all-repos\n" +
+				"note: 1 archived task(s) also match — furrow search ... --all-repos --archived\n" +
+				"note: 1 epic(s) also match — furrow epic search ... --all-repos\n"},
+		{"--lane narrows the archive and drops the epics", []string{"search", "otter", "--lane", "done"}, nil, archived},
 		{"-q narrows the archive and drops the epics", []string{"search", "otter", "-q", "is:open"}, []string{"otter demo"},
-			drafts + "note: 2 task(s) outside me/demo hidden — furrow search ... -r ''\n"},
+			drafts + "note: 2 task(s) outside me/demo hidden — furrow search ... --all-repos\n"},
 		{"-e drops the epics", []string{"search", "otter", "-e", "crate"}, nil, ""},
 		{"a term found nowhere", []string{"search", "zzqx"}, nil, ""},
 	}
@@ -320,8 +320,8 @@ func TestSearch_CountsSkipTheMatchWalk(t *testing.T) {
 		name, title, dir string
 		walk             []string // the flags of the read that walks the broken body
 	}{
-		{"outside the scope", "otter other one", "bodies", []string{"-r", ""}},
-		{"in the archive", "otter retired from me/other", filepath.Join("archive", "bodies"), []string{"-r", "", "--archived"}},
+		{"outside the scope", "otter other one", "bodies", []string{"--all-repos"}},
+		{"in the archive", "otter retired from me/other", filepath.Join("archive", "bodies"), []string{"--all-repos", "--archived"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -371,14 +371,14 @@ func TestEpicSearch_CountsTaskHits(t *testing.T) {
 		stderr string
 	}{
 		{"scoped", []string{"epic", "search", "otter"},
-			"note: 1 epic(s) outside me/demo hidden — furrow epic search ... -r ''\n" +
-				"note: 4 task(s) also match — furrow search ... -r ''\n"},
-		{"the cap note comes first", []string{"epic", "search", "otter", "-r", "", "-n", "1"},
+			"note: 1 epic(s) outside me/demo hidden — furrow epic search ... --all-repos\n" +
+				"note: 4 task(s) also match — furrow search ... --all-repos\n"},
+		{"the cap note comes first", []string{"epic", "search", "otter", "--all-repos", "-n", "1"},
 			"note: showing 1 of 2 (-n)\n" +
-				"note: 4 task(s) also match — furrow search ... -r ''\n"},
+				"note: 4 task(s) also match — furrow search ... --all-repos\n"},
 		{"-l applies to the tasks", []string{"epic", "search", "otter", "-l", "river"},
-			"note: 1 epic(s) outside me/demo hidden — furrow epic search ... -r ''\n" +
-				"note: 1 task(s) also match — furrow search ... -r ''\n"},
+			"note: 1 epic(s) outside me/demo hidden — furrow epic search ... --all-repos\n" +
+				"note: 1 task(s) also match — furrow search ... --all-repos\n"},
 		{"-e drops the count", []string{"epic", "search", "otter", "-e", "crate"}, ""},
 		{"a term found nowhere", []string{"epic", "search", "zzqx"}, ""},
 	}

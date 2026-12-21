@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+
 	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
 
@@ -22,8 +24,8 @@ import (
 //   - unknown-keys: the extras the passthrough parks (task, epic, and repo
 //     shards, plus meta.json) in EVERY store of the board — the hot one and
 //     archive/, which upgrade sweeps too. Preserving them is the store's
-//     invariant; DROPPING them is legitimately a human's call — upgrade says
-//     "kept for a human", lint nags unknown-shard-key — and this is the tool
+//     invariant; DROPPING them is legitimately a human's call — upgrade
+//     carries them through, lint nags unknown-shard-key — and this is the tool
 //     that call was missing: the only alternative was hand-editing a
 //     machine-written shard, which the store contract forbids. A sweep that
 //     stopped at the hot store left an archived shard's key with that
@@ -32,9 +34,9 @@ import (
 //     (the passthrough's other cause) is dropped with the junk.
 //
 // The apply deliberately does NOT stamp `updated`: both prunes are positional
-// bookkeeping in the reorder-respace sense — no content, estimate, lane, or
+// bookkeeping in the respace sense — no content, estimate, lane, or
 // promise changed — and a tidy that touched 30 tasks' clocks would reset
-// `is:stale`, revisit's stale, and `ls --since` across the board, making the
+// `is:stale`, revisit's stale, and `-q updated:` across the board, making the
 // staleness signals lie in bulk. The board repo's git history is the record of
 // what a tidy removed.
 type TidyOpts struct {
@@ -65,11 +67,12 @@ type TidyUnknownKeys struct {
 }
 
 // TidyReport is what `furrow tidy` emits — preview and apply share the shape,
-// upgrade-style: Changed says whether the selected classes found anything,
-// Applied whether --yes made it real.
+// upgrade-style: Pending says the selected classes found something this run
+// did not prune (re-run with --yes), Applied that --yes made it real. Both
+// false is a board with nothing to tidy.
 type TidyReport struct {
 	Applied     bool              `json:"applied"`
-	Changed     bool              `json:"changed"`
+	Pending     bool              `json:"pending"`
 	DoneDeps    []TidyDoneDep     `json:"done_deps,omitempty"`
 	UnknownKeys []TidyUnknownKeys `json:"unknown_keys,omitempty"`
 }
@@ -89,7 +92,7 @@ func (a *App) Tidy(o TidyOpts) (*TidyReport, error) {
 	if o.DoneDeps {
 		for i := range idx.Tasks {
 			t := &idx.Tasks[i]
-			if t.Closed != nil || t.Status == a.Cfg.DoneLane {
+			if t.Closed != nil || t.Lane == a.Cfg.DoneLane {
 				continue // a finished task's edges are pure history already
 			}
 			var dead []string
@@ -109,13 +112,16 @@ func (a *App) Tidy(o TidyOpts) (*TidyReport, error) {
 		if stores, err = a.tidyStores(idx); err != nil {
 			return nil, err
 		}
+		if err := refuseOutdatedShards(stores); err != nil {
+			return nil, err
+		}
 		for _, s := range stores {
 			rep.UnknownKeys = append(rep.UnknownKeys, s.rows...)
 		}
 	}
 
-	rep.Changed = len(rep.DoneDeps) > 0 || len(rep.UnknownKeys) > 0
-	if !o.Apply || !rep.Changed {
+	rep.Pending = len(rep.DoneDeps) > 0 || len(rep.UnknownKeys) > 0
+	if !o.Apply || !rep.Pending {
 		return rep, nil
 	}
 
@@ -138,7 +144,7 @@ func (a *App) Tidy(o TidyOpts) (*TidyReport, error) {
 	}
 
 	// Apply. One pass over the in-memory records, then each store's own write
-	// paths — Save/SaveEpic/SaveRepo rewrite only the shards whose bytes
+	// paths — Save and SaveEpic rewrite only the shards whose bytes
 	// changed, and NOTHING here touches `updated` (see the type comment).
 	prunedDeps := make(map[string]bool, len(rep.DoneDeps))
 	for _, d := range rep.DoneDeps {
@@ -169,23 +175,56 @@ func (a *App) Tidy(o TidyOpts) (*TidyReport, error) {
 			return nil, err
 		}
 	}
-	rep.Applied = true
+	rep.Applied, rep.Pending = true, false
 	return rep, nil
+}
+
+// refuseOutdatedShards stops the unknown-key sweep, preview and apply alike,
+// on a board that holds a shard in the previous layout's shape (lint's
+// shard-outdated). The sweep cannot tell that shard's keys from unknown ones
+// — they are parked the same way — and pruning them deletes the task's lane
+// and `follows` with nothing left to convert them from. Refusing the whole
+// class rather than skipping those records keeps the preview and the apply
+// one answer, with the command that clears it.
+func refuseOutdatedShards(stores []*tidyStore) error {
+	var files []string
+	for _, s := range stores {
+		for i := range s.idx.Tasks {
+			if len(s.idx.Tasks[i].V12Keys()) > 0 {
+				files = append(files, s.dir+core.TaskPath(s.idx.Tasks[i].ID))
+			}
+		}
+		for i := range s.epics {
+			if len(s.epics[i].V12Keys()) > 0 {
+				files = append(files, s.dir+core.EpicPath(s.epics[i].ID))
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	named := files[0]
+	if len(files) > 1 {
+		named = fmt.Sprintf("%s and %d more", files[0], len(files)-1)
+	}
+	return core.UpgradeUnfinished(fmt.Sprintf("%d shard(s) are still in an older layout's shape (%s): their `status`, `anchor`, `reviewed` and `body` keys are that layout's own, not unknown keys, and pruning them would delete each task's lane for good — nothing was changed; run `furrow upgrade --yes` to convert them, then tidy again",
+		len(files), named))
 }
 
 // tidyStore is one store of the board as the unknown-key sweep reads it: its
 // records, loaded once for both the report and the apply, and the rows found
 // in them. The stores differ only in where they sit and how they are written —
-// the hot store's index and box writes go through saveIndex/saveEpic (the
+// the hot store's index and epic writes go through saveIndex/saveEpic (the
 // write-lint snapshots every mutation rides), archive/'s straight to the
 // store, as archiveMove writes it.
 type tidyStore struct {
-	store     Store
+	store Store
+	// dir is the store's place under the board directory ("" or "archive/").
+	dir       string
 	saveIndex func(*core.Index) error
 	saveEpic  func(*core.Epic) error
 	idx       *core.Index
 	epics     []core.Epic
-	repos     []core.RepoRecord
 	rows      []TidyUnknownKeys
 	// reindex says the apply must save idx: a task shard carries a parked key,
 	// or (hot store only) the dep prune changed one.
@@ -214,9 +253,9 @@ func (a *App) tidyStores(idx *core.Index) ([]*tidyStore, error) {
 	return []*tidyStore{hot, archived}, nil
 }
 
-// loadTidyStore reads one store's boxes, repo records and meta.json beside its
-// index, and lists every record carrying parked keys: tasks in the index's
-// order, then epics, repos, meta. dir is the store's place under the board
+// loadTidyStore reads one store's epics and meta.json beside its index, and
+// lists every record carrying parked keys: tasks in the index's order, then
+// epics, meta. dir is the store's place under the board
 // directory, prefixed to each row's File; metaID is the id meta.json's row
 // carries.
 func loadTidyStore(s Store, idx *core.Index, dir, metaID string, saveIndex func(*core.Index) error, saveEpic func(*core.Epic) error) (*tidyStore, error) {
@@ -224,15 +263,11 @@ func loadTidyStore(s Store, idx *core.Index, dir, metaID string, saveIndex func(
 	if err != nil {
 		return nil, err
 	}
-	repos, err := s.ListRepos()
-	if err != nil {
-		return nil, err
-	}
 	meta, err := s.LoadMeta()
 	if err != nil {
 		return nil, err
 	}
-	ts := &tidyStore{store: s, saveIndex: saveIndex, saveEpic: saveEpic, idx: idx, epics: epics, repos: repos}
+	ts := &tidyStore{store: s, dir: dir, saveIndex: saveIndex, saveEpic: saveEpic, idx: idx, epics: epics}
 	row := func(id, file string, keys []string) bool {
 		if len(keys) == 0 {
 			return false
@@ -248,17 +283,13 @@ func loadTidyStore(s Store, idx *core.Index, dir, metaID string, saveIndex func(
 	for i := range epics {
 		row(epics[i].ID, core.EpicPath(epics[i].ID), epics[i].ExtraKeys())
 	}
-	for i := range repos {
-		row(repos[i].Repo, core.RepoRecordPath(repos[i].Repo), repos[i].ExtraKeys())
-	}
 	row(metaID, "meta.json", meta.ExtraKeys())
 	return ts, nil
 }
 
 // pruneUnknownKeys drops every parked key in the store and writes back only
 // what changed: the index when reindex says so (Save then rewrites only the
-// shards whose bytes changed), each box and repo record that carried a key,
-// and meta.json (PruneMetaExtras writes nothing for a clean one). A store with
+// shards whose bytes changed), each epic that carried a key, and meta.json (PruneMetaExtras writes nothing for a clean one). A store with
 // nothing to prune writes nothing — not even a no-op Save, which would meet
 // its write gate, stamp a not-yet-existing archive/ into being, and respell
 // its misnamed shards.
@@ -276,14 +307,6 @@ func (s *tidyStore) pruneUnknownKeys() error {
 			continue
 		}
 		if err := s.saveEpic(&s.epics[i]); err != nil {
-			return err
-		}
-	}
-	for i := range s.repos {
-		if len(s.repos[i].ClearExtras()) == 0 {
-			continue
-		}
-		if err := s.store.SaveRepo(&s.repos[i]); err != nil {
 			return err
 		}
 	}

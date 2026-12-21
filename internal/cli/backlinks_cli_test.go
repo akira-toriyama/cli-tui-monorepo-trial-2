@@ -8,8 +8,8 @@ import (
 
 func TestShowBacklinks(t *testing.T) {
 	initStore(t)
-	target := addTask(t, "target task", "-s", "ready")
-	mentioner := addTask(t, "the mentioner", "-s", "ready", "--body", "blocks [["+target+"]]")
+	target := addTask(t, "target task", "--lane", "ready")
+	mentioner := addTask(t, "the mentioner", "--lane", "ready", "--body", "blocks [["+target+"]]")
 
 	out, code := run(t, "show", target, "--backlinks")
 	if code != 0 {
@@ -28,20 +28,16 @@ func TestShowBacklinks(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("show --backlinks --json exit=%d:\n%s", code, out)
 	}
-	var arr []struct {
+	var v struct {
 		MentionedBy []struct {
 			ID     string `json:"id"`
 			Title  string `json:"title"`
-			Status string `json:"status"`
+			Status string `json:"lane"`
 		} `json:"mentioned_by"`
 	}
-	if err := json.Unmarshal([]byte(out), &arr); err != nil {
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatalf("parse show --backlinks --json: %v\n%s", err, out)
 	}
-	if len(arr) != 1 {
-		t.Fatalf("want a one-element array (always-array rule), got:\n%s", out)
-	}
-	v := arr[0]
 	if len(v.MentionedBy) != 1 || v.MentionedBy[0].ID != mentioner || v.MentionedBy[0].Title != "the mentioner" {
 		t.Errorf("mentioned_by should list %s (the mentioner), got %+v", mentioner, v.MentionedBy)
 	}

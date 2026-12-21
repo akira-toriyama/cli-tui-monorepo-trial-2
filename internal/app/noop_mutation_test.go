@@ -6,7 +6,7 @@ import (
 )
 
 // Updated is the clock `is:stale`, revisit's stale signal, lint's reconcile-gap
-// and `ls --since` all read. Every write path used to stamp it unconditionally,
+// and `-q updated:` all read. Every write path used to stamp it unconditionally,
 // so an idempotent retry — the shape an agent's error handling produces —
 // rewrote the shard, reset those clocks, and added one more commit for every
 // machine sharing the board to sync. The rule now: a write that changes nothing
@@ -23,7 +23,7 @@ func noopSeed(t *testing.T) (*App, string, string) {
 		t.Fatal(err)
 	}
 	tk, err := a.Add("seed", AddOpts{
-		Status: "ready", Labels: []string{"keep"}, Repos: []string{"me/x"},
+		Lane: "ready", Labels: []string{"keep"}, Repos: []string{"me/x"},
 		Refs: []string{"a.go:1"}, Deps: []string{dep.ID},
 		Value: ptr(3), Effort: ptr(2),
 	})
@@ -64,47 +64,47 @@ func TestNoOpMutationsLeaveUpdatedAlone(t *testing.T) {
 		}},
 		{name: "set with the values it already has", edit: func(a *App, id, _ string) error {
 			ready := "ready"
-			_, _, _, err := a.Set(id, SetOpts{Status: &ready, Value: ptr(3), Effort: ptr(2)})
+			_, _, _, err := a.Set(id, SetOpts{Lane: &ready, Value: ptr(3), Effort: ptr(2)})
 			return err
 		}},
-		{name: "label --add one it already carries", edit: func(a *App, id, _ string) error {
-			_, err := a.Relabel(id, []string{"keep"}, nil)
+		{name: "--add-label one it already carries", edit: func(a *App, id, _ string) error {
+			_, err := edit(a, id, SetOpts{AddLabels: []string{"keep"}})
 			return err
 		}},
-		{name: "label --rm one it does not carry", edit: func(a *App, id, _ string) error {
-			_, err := a.Relabel(id, nil, []string{"absent"})
+		{name: "--rm-label one it does not carry", edit: func(a *App, id, _ string) error {
+			_, err := edit(a, id, SetOpts{RmLabels: []string{"absent"}})
 			return err
 		}},
-		{name: "retitle to the same title", edit: func(a *App, id, _ string) error {
-			_, err := a.Retitle(id, "seed")
+		{name: "--title to the same title", edit: func(a *App, id, _ string) error {
+			_, err := edit(a, id, SetOpts{Title: ptr("seed")})
 			return err
 		}},
 		{name: "value re-set to the score it has", edit: func(a *App, id, _ string) error {
-			_, err := a.SetValue(id, ptr(3))
+			_, err := edit(a, id, SetOpts{Value: ptr(3)})
 			return err
 		}},
 		{name: "effort re-set to the score it has", edit: func(a *App, id, _ string) error {
-			_, err := a.SetEffort(id, ptr(2))
+			_, err := edit(a, id, SetOpts{Effort: ptr(2)})
 			return err
 		}},
-		{name: "repo --add one it already has", edit: func(a *App, id, _ string) error {
-			_, err := a.Rerepo(id, []string{"me/x"}, nil)
+		{name: "--add-repo one it already has", edit: func(a *App, id, _ string) error {
+			_, err := edit(a, id, SetOpts{AddRepos: []string{"me/x"}})
 			return err
 		}},
-		{name: "ref --add one it already has", edit: func(a *App, id, _ string) error {
-			_, err := a.Reref(id, []string{"a.go:1"}, nil)
+		{name: "--add-ref one it already has", edit: func(a *App, id, _ string) error {
+			_, err := edit(a, id, SetOpts{AddRefs: []string{"a.go:1"}})
 			return err
 		}},
 		{name: "dep re-added", edit: func(a *App, id, dep string) error {
 			_, err := a.AddDep(id, dep)
 			return err
 		}},
-		{name: "reorder to the priority it has", edit: func(a *App, id, _ string) error {
+		{name: "--priority to the priority it has", edit: func(a *App, id, _ string) error {
 			tk, _, err := a.Get(id)
 			if err != nil {
 				return err
 			}
-			_, err = a.Reorder(id, tk.Priority)
+			_, err = edit(a, id, SetOpts{Priority: ptr(tk.Priority)})
 			return err
 		}},
 		{
@@ -146,15 +146,18 @@ func TestRealMutationsStampUpdated(t *testing.T) {
 		name string
 		edit func(a *App, id, dep string) error
 	}{
-		{"value changed", func(a *App, id, _ string) error { _, err := a.SetValue(id, ptr(4)); return err }},
-		{"value cleared", func(a *App, id, _ string) error { _, err := a.SetValue(id, nil); return err }},
+		{"value changed", func(a *App, id, _ string) error { _, err := edit(a, id, SetOpts{Value: ptr(4)}); return err }},
+		{"value cleared", func(a *App, id, _ string) error { _, err := edit(a, id, SetOpts{ClearValue: true}); return err }},
 		{"moved to another lane", func(a *App, id, _ string) error { _, err := a.Move(id, "backlog"); return err }},
-		{"label added", func(a *App, id, _ string) error { _, err := a.Relabel(id, []string{"new"}, nil); return err }},
+		{"label added", func(a *App, id, _ string) error {
+			_, err := edit(a, id, SetOpts{AddLabels: []string{"new"}})
+			return err
+		}},
 		{"dep removed", func(a *App, id, dep string) error { _, err := a.RemoveDep(id, dep); return err }},
 		// Prose: the shard is byte-identical afterwards, so these prove the
 		// comparison is not the whole rule.
 		{"note appended", func(a *App, id, _ string) error { _, err := a.AddNote(id, "progress"); return err }},
-		{"body replaced", func(a *App, id, _ string) error { _, _, err := a.SetBody(id, "# seed\n\nnew"); return err }},
+		{"body replaced", func(a *App, id, _ string) error { _, _, err := a.SetBody(id, "# seed\n\nnew", nil); return err }},
 		{"closed with a note", func(a *App, id, _ string) error { _, err := a.DoneNote(id, "superseded"); return err }},
 	}
 	for _, c := range cases {
@@ -180,11 +183,11 @@ func TestRealMutationsStampUpdated(t *testing.T) {
 // instant (the single Save is the point; so is the single clock read).
 func TestMoveManyStampsOnlyWhatMoved(t *testing.T) {
 	a := newApp()
-	stay, err := a.Add("already there", AddOpts{Status: "ready"})
+	stay, err := a.Add("already there", AddOpts{Lane: "ready"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	moves, err := a.Add("will move", AddOpts{Status: "backlog"})
+	moves, err := a.Add("will move", AddOpts{Lane: "backlog"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,12 +204,12 @@ func TestMoveManyStampsOnlyWhatMoved(t *testing.T) {
 	}
 }
 
-// Boxes obey the same rule through their own funnel (mutateEpic), with the same
+// Epics obey the same rule through their own funnel (mutateEpic), with the same
 // prose exception (mutateEpicProse).
 func TestEpicNoOpLeavesUpdatedAloneButProseStamps(t *testing.T) {
 	a := newApp()
 	goal := "ship it"
-	e, err := a.EpicAdd("box", EpicAddOpts{Goal: goal})
+	e, err := a.EpicAdd("epic", EpicAddOpts{Goal: goal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +232,6 @@ func TestEpicNoOpLeavesUpdatedAloneButProseStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := a.Clock.Now(); !after.Epic.Updated.Equal(want) {
-		t.Errorf("a box note must stamp updated: got %s want %s", after.Epic.Updated, want)
+		t.Errorf("an epic note must stamp updated: got %s want %s", after.Epic.Updated, want)
 	}
 }

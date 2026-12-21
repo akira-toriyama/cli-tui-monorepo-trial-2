@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/akira-toriyama/furrow/v10/internal/core"
 )
 
 // addEpic runs `epic add --json` and returns the created epic's id.
@@ -22,32 +24,15 @@ func addEpic(t *testing.T, args ...string) string {
 	return e.ID
 }
 
-type epicDepListJSON struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	DependsOn []struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		State string `json:"state"`
-	} `json:"depends_on"`
-	Blocks []struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		State string `json:"state"`
-	} `json:"blocks"`
-}
-
-// The dep mutation rides the standard epic envelope: changed names "deps", and
-// --list reads both directions with the epic-shaped ref (state, not lane).
-func TestEpicDepAddListAndEnvelope(t *testing.T) {
+// The dep edit rides `epic set` and its envelope: changed names "deps", and
+// `epic show` reads both directions — `deps` with `deps_resolved`, and
+// `blocks`, the ids of the epics waiting on this one.
+func TestEpicSetDepsAndShowBothWays(t *testing.T) {
 	initStore(t)
 	moving := addEpic(t, "moving", "-r", "o/r")
 	furniture := addEpic(t, "buy furniture", "-r", "o/r")
 
-	out, code := run(t, "--json", "epic", "dep", furniture, moving)
-	if code != 0 {
-		t.Fatalf("epic dep exit=%d:\n%s", code, out)
-	}
+	out := mustRun(t, "--json", "epic", "set", furniture, "--add-dep", moving)
 	var env struct {
 		Changed []string `json:"changed"`
 		After   struct {
@@ -64,61 +49,170 @@ func TestEpicDepAddListAndEnvelope(t *testing.T) {
 		t.Errorf("after.deps = %v, want [%s]", env.After.Deps, moving)
 	}
 
-	out, code = run(t, "--json", "epic", "dep", furniture, "--list")
-	if code != 0 {
-		t.Fatalf("epic dep --list exit=%d:\n%s", code, out)
+	var waits epicEdges
+	if err := json.Unmarshal([]byte(mustRun(t, "--json", "epic", "show", furniture)), &waits); err != nil {
+		t.Fatal(err)
 	}
-	var r epicDepListJSON
-	if err := json.Unmarshal([]byte(out), &r); err != nil {
-		t.Fatalf("parse: %v\n%s", err, out)
+	if len(waits.DepsResolved) != 1 || waits.DepsResolved[0].ID != moving || waits.DepsResolved[0].State != "open" || waits.DepsResolved[0].Title != "moving" {
+		t.Errorf("deps_resolved must resolve id+title+state, got %+v", waits.DepsResolved)
 	}
-	if len(r.DependsOn) != 1 || r.DependsOn[0].ID != moving || r.DependsOn[0].State != "open" || r.DependsOn[0].Title != "moving" {
-		t.Errorf("depends_on must resolve id+title+state, got %+v", r.DependsOn)
+	if waits.Blocks == nil || len(waits.Blocks) != 0 {
+		t.Errorf("an epic nothing waits on carries blocks [], got %v", waits.Blocks)
 	}
-	out, code = run(t, "--json", "epic", "dep", moving, "--list")
-	if code != 0 {
-		t.Fatalf("epic dep --list exit=%d:\n%s", code, out)
+	// `show <epic>` and --no-body are the same object, so they carry it too.
+	for _, args := range [][]string{{"epic", "show", moving}, {"show", moving}, {"show", moving, "--no-body"}} {
+		var blocked epicEdges
+		raw := mustRun(t, append([]string{"--json"}, args...)...)
+		if err := json.Unmarshal([]byte(raw), &blocked); err != nil {
+			t.Fatal(err)
+		}
+		if len(blocked.Blocks) != 1 || blocked.Blocks[0] != furniture {
+			t.Errorf("%v: blocks must name the waiting epic, got %v", args, blocked.Blocks)
+		}
 	}
-	if err := json.Unmarshal([]byte(out), &r); err != nil {
-		t.Fatalf("parse: %v\n%s", err, out)
+	if human := mustRun(t, "epic", "show", moving); !strings.Contains(human, "blocks:   "+furniture+" (open)\n") {
+		t.Errorf("epic show must print the epics waiting on this one:\n%s", human)
 	}
-	if len(r.Blocks) != 1 || r.Blocks[0].ID != furniture {
-		t.Errorf("blocks must name the waiting box, got %+v", r.Blocks)
+
+	// A reference resolves like any epic reference, and an epic not waited on
+	// is a no-op to remove.
+	out = mustRun(t, "--json", "epic", "set", furniture, "--rm-dep", "moving")
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.After.Deps) != 0 {
+		t.Errorf("--rm-dep by title left %v", env.After.Deps)
+	}
+	out = mustRun(t, "--json", "epic", "set", furniture, "--rm-dep", moving)
+	env.Changed = nil
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Changed) != 0 {
+		t.Errorf("removing a dep not held should change nothing, got %v", env.Changed)
+	}
+
+	for _, gone := range [][]string{{"epic", "dep", furniture, moving}, {"epic", "dep", furniture, "--list"}} {
+		fe, _ := runErr(t, gone...)
+		if fe == nil || fe.Code != core.CodeValidation {
+			t.Errorf("`furrow %s` want exit 2, got %+v", strings.Join(gone, " "), fe)
+		}
 	}
 }
 
-func TestEpicDepListEmptyArraysNotNull(t *testing.T) {
+// epicEdges is the dep neighbourhood `epic show --json` carries.
+type epicEdges struct {
+	Deps         []string `json:"deps"`
+	DepsResolved []struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		State string `json:"state"`
+	} `json:"deps_resolved"`
+	Blocks []string `json:"blocks"`
+}
+
+// A cycle is refused at the door (exit 2), the lint backstop being for merges;
+// so are the epic itself and the epic declared to open after this one — and a
+// write that drops the dep and declares the successor together is one
+// coherent write.
+func TestEpicSetDepRefusals(t *testing.T) {
 	initStore(t)
-	lone := addEpic(t, "lonely box")
-	out, code := run(t, "--json", "epic", "dep", lone, "--list")
-	if code != 0 {
-		t.Fatalf("exit=%d:\n%s", code, out)
+	a := addEpic(t, "epic a", "-r", "o/r")
+	b := addEpic(t, "epic b", "-r", "o/r")
+	mustRun(t, "epic", "set", b, "--add-dep", a)
+
+	for name, args := range map[string][]string{
+		"the closing edge":  {"epic", "set", a, "--add-dep", b},
+		"itself":            {"epic", "set", a, "--add-dep", a},
+		"no such epic":      {"epic", "set", a, "--add-dep", "e-zzzzz"},
+		"empty":             {"epic", "set", a, "--add-dep", ""},
+		"its own successor": {"epic", "set", a, "--successor", b, "--add-dep", b},
+		"a dep it holds":    {"epic", "set", b, "--successor", a},
+	} {
+		if fe, _ := runErr(t, args...); fe == nil || fe.Code != core.CodeValidation {
+			t.Errorf("%s: want exit 2, got %+v", name, fe)
+		}
 	}
-	if !strings.Contains(out, `"depends_on": []`) || !strings.Contains(out, `"blocks": []`) {
-		t.Errorf("empty edges must be [] not null:\n%s", out)
+	// The successor this very write declares counts: with no edge between
+	// the two yet, only that declaration stands in the way.
+	c := addEpic(t, "epic c", "-r", "o/r")
+	d := addEpic(t, "epic d", "-r", "o/r")
+	if fe, _ := runErr(t, "epic", "set", c, "--successor", d, "--add-dep", d); fe == nil || fe.Code != core.CodeValidation || !strings.Contains(fe.Msg, "successor") {
+		t.Errorf("--successor X --add-dep X in one write want exit 2 about the successor, got %+v", fe)
+	}
+	if out := mustRun(t, "--json", "epic", "show", c); strings.Contains(out, d) {
+		t.Errorf("the refused write left a trace of %s on %s:\n%s", d, c, out)
+	}
+
+	// And it counts through the chain it starts: the epic that opens after
+	// the declared successor is just as far down the line.
+	far := addEpic(t, "epic far", "-r", "o/r")
+	mustRun(t, "epic", "set", d, "--successor", far)
+	if fe, _ := runErr(t, "epic", "set", c, "--successor", d, "--add-dep", far); fe == nil || fe.Code != core.CodeValidation || !strings.Contains(fe.Msg, "successor") {
+		t.Errorf("--successor X --add-dep <the epic after X> in one write want exit 2 about the successor, got %+v", fe)
+	}
+	mustRun(t, "epic", "set", d, "--clear-successor")
+
+	// A dep that itself waits on the successor is the same contradiction one
+	// step removed (lint's epic-successor-dep), in one write or two.
+	e := addEpic(t, "epic e", "-r", "o/r")
+	mustRun(t, "epic", "set", e, "--add-dep", d) // e waits on d
+	for name, args := range map[string][]string{
+		"one write":  {"epic", "set", c, "--successor", d, "--add-dep", e},
+		"the remedy": {"epic", "set", c, "--add-dep", e},
+	} {
+		if name == "the remedy" {
+			mustRun(t, "epic", "set", c, "--successor", d)
+		}
+		if fe, _ := runErr(t, args...); fe == nil || fe.Code != core.CodeValidation {
+			t.Errorf("%s: a dep that waits on the successor want exit 2, got %+v", name, fe)
+		}
+	}
+	mustRun(t, "epic", "set", c, "--clear-successor")
+
+	// The other way round: the epic already waits on the would-be successor
+	// THROUGH another epic, and the remedy names the edge that leads there —
+	// dropping the successor itself from the deps would change nothing.
+	mustRun(t, "epic", "set", c, "--add-dep", e) // c waits on e waits on d
+	fe, _ := runErr(t, "epic", "set", c, "--successor", d)
+	if want := "furrow epic set " + c + " --rm-dep " + e; fe == nil || fe.Code != core.CodeValidation || !strings.Contains(fe.Msg, want) {
+		t.Fatalf("a successor the epic waits on through another: want exit 2 naming `%s`, got %+v", want, fe)
+	}
+	mustRun(t, "epic", "set", c, "--rm-dep", e, "--successor", d) // the remedy, with the declaration, in one write
+	mustRun(t, "epic", "set", c, "--clear-successor")
+
+	// --splice hands this epic's successor to the epic going into the chain;
+	// a dep added in the same write is judged against the chain it leaves.
+	s := addEpic(t, "epic s", "-r", "o/r")
+	n := addEpic(t, "epic n", "-r", "o/r")
+	mustRun(t, "epic", "set", c, "--successor", s)
+	if fe, _ := runErr(t, "epic", "set", c, "--successor", n, "--splice", "--add-dep", s); fe == nil || fe.Code != core.CodeValidation {
+		t.Errorf("--splice with --add-dep on the handed-over epic want exit 2, got %+v", fe)
+	}
+	if out := mustRun(t, "--json", "epic", "show", n); strings.Contains(out, s) {
+		t.Errorf("the refused splice wrote the hand-over onto %s:\n%s", n, out)
+	}
+
+	mustRun(t, "epic", "set", b, "--rm-dep", a, "--successor", a)
+	var got struct {
+		Deps      []string `json:"deps"`
+		Successor string   `json:"successor"`
+	}
+	if err := json.Unmarshal([]byte(mustRun(t, "--json", "epic", "show", b)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Deps) != 0 || got.Successor != a {
+		t.Errorf("--rm-dep with --successor in one write: %+v", got)
 	}
 }
 
-// A cycle is refused at the door (exit 2), the lint backstop being for merges.
-func TestEpicDepRefusesCycle(t *testing.T) {
-	initStore(t)
-	a := addEpic(t, "box a", "-r", "o/r")
-	b := addEpic(t, "box b", "-r", "o/r")
-	if _, code := run(t, "epic", "dep", b, a); code != 0 {
-		t.Fatal("first edge must land")
-	}
-	if _, code := run(t, "epic", "dep", a, b); code != 2 {
-		t.Error("the closing edge must be exit 2")
-	}
-}
-
-// Activating a box that still waits on an open dep proceeds, says so on
+// Activating an epic that still waits on an open dep proceeds, says so on
 // stderr, and carries open_deps in the envelope.
 func TestEpicActivateOpenDepsWarning(t *testing.T) {
 	initStore(t)
 	moving := addEpic(t, "moving", "-r", "o/r")
 	furniture := addEpic(t, "buy furniture", "-r", "o/f")
-	if _, code := run(t, "epic", "dep", furniture, moving); code != 0 {
+	if _, code := run(t, "epic", "set", furniture, "--add-dep", moving); code != 0 {
 		t.Fatal("dep")
 	}
 
@@ -136,7 +230,7 @@ func TestEpicActivateOpenDepsWarning(t *testing.T) {
 		t.Fatalf("parse envelope: %v\n%s", err, out)
 	}
 	if !env.After.Active {
-		t.Error("the box must be active")
+		t.Error("the epic must be active")
 	}
 	if len(env.OpenDeps) != 1 || env.OpenDeps[0] != moving {
 		t.Errorf("open_deps = %v, want [%s]", env.OpenDeps, moving)
@@ -154,13 +248,13 @@ func TestEpicActivateOpenDepsWarning(t *testing.T) {
 	}
 }
 
-// epic ls (human) marks a waiting box, and epic show prints the resolved deps
+// epic ls (human) marks a waiting epic, and epic show prints the resolved deps
 // line; lint reports the active×open-dep state as epic-dep-open.
 func TestEpicDepSurfacesInLsShowAndLint(t *testing.T) {
 	initStore(t)
 	moving := addEpic(t, "moving", "-r", "o/r")
 	furniture := addEpic(t, "buy furniture", "-r", "o/f")
-	if _, code := run(t, "epic", "dep", furniture, moving); code != 0 {
+	if _, code := run(t, "epic", "set", furniture, "--add-dep", moving); code != 0 {
 		t.Fatal("dep")
 	}
 	out, code := run(t, "epic", "ls")
@@ -168,7 +262,7 @@ func TestEpicDepSurfacesInLsShowAndLint(t *testing.T) {
 		t.Fatal(out)
 	}
 	if !strings.Contains(out, "waits: "+moving) {
-		t.Errorf("epic ls must mark the waiting box:\n%s", out)
+		t.Errorf("epic ls must mark the waiting epic:\n%s", out)
 	}
 	out, code = run(t, "epic", "show", furniture)
 	if code != 0 {
@@ -183,6 +277,6 @@ func TestEpicDepSurfacesInLsShowAndLint(t *testing.T) {
 	}
 	out, _ = run(t, "--json", "lint")
 	if !strings.Contains(out, "epic-dep-open") {
-		t.Errorf("lint must warn epic-dep-open for the active waiting box:\n%s", out)
+		t.Errorf("lint must warn epic-dep-open for the active waiting epic:\n%s", out)
 	}
 }

@@ -76,11 +76,11 @@ func TestEveryCommandIsClassifiedForTheBoardLock(t *testing.T) {
 func TestWritersWaitForTheBoardLockAndReadersDoNot(t *testing.T) {
 	initStore(t)
 	dir := os.Getenv(app.EnvDir)
-	id := addTask(t, "target", "-s", "ready")
-	other := addTask(t, "other", "-s", "ready")
-	aged := addTask(t, "to archive", "-s", "done")
+	id := addTask(t, "target", "--lane", "ready")
+	other := addTask(t, "other", "--lane", "ready")
+	aged := addTask(t, "to archive", "--lane", "done")
 	mustRun(t, "archive", aged, "--yes")
-	epic := addEpic(t, "box")
+	epic := addEpic(t, "epic")
 	file := filepath.Join(t.TempDir(), "file.md")
 	if err := os.WriteFile(file, []byte("## Backlog\n### imported\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -114,23 +114,15 @@ func TestWritersWaitForTheBoardLockAndReadersDoNot(t *testing.T) {
 		{"", []string{"done", id}},
 		{"closing\n", []string{"done", id, "--note", "-"}},
 		{"", []string{"move", id, "backlog"}},
-		{"", []string{"reorder", id, "5"}},
-		{"", []string{"retitle", id, "renamed"}},
 		{"", []string{"set", id, "--value", "3"}},
-		{"", []string{"value", id, "3"}},
-		{"", []string{"effort", id, "2"}},
 		{"", []string{"check", id, "--add", "item"}},
-		{"", []string{"dep", id, other}},
-		{"", []string{"label", id, "--add", "l"}},
-		{"", []string{"repo", id, "--add", "o/r"}},
-		{"", []string{"ref", id, "--add", "a.go:1"}},
-		{"", []string{"review", id}},
+		{"", []string{"set", id, "--add-dep", other}},
 		{"", []string{"attach", id, file}},
 		{"", []string{"edit", id}},
 		{"", []string{"edit", id, "--body", "replaced"}},
 		{"replaced\n", []string{"edit", id, "--body", "-"}},
-		{"", []string{"epic", "add", "another box"}},
-		{"body\n", []string{"epic", "add", "another box", "--body", "-"}},
+		{"", []string{"epic", "add", "another epic"}},
+		{"body\n", []string{"epic", "add", "another epic", "--body", "-"}},
 		{"", []string{"epic", "set", epic, "--goal", "g"}},
 		{"", []string{"epic", "done", epic}},
 		{"", []string{"epic", "rm", epic, "--yes"}},
@@ -139,8 +131,7 @@ func TestWritersWaitForTheBoardLockAndReadersDoNot(t *testing.T) {
 		{"", []string{"unarchive", aged}},
 		{"", []string{"tidy", "--yes"}},
 		{"", []string{"upgrade", "--yes"}},
-		{"SetStatus-task: " + id + " done\n", []string{"apply", "--on", "merge"}},
-		{"", []string{"migrate", file, "--yes"}},
+		{"SetLane-task: " + id + " done\n", []string{"apply", "--on", "merge"}},
 		{"", []string{"config", "set", "ids.width", "6"}},
 	}
 	for _, w := range writers {
@@ -155,7 +146,7 @@ func TestWritersWaitForTheBoardLockAndReadersDoNot(t *testing.T) {
 
 	readers := [][]string{
 		{"ls"}, {"show", id}, {"next"}, {"brief"}, {"revisit"}, {"search", "target"}, {"stats"},
-		{"board"}, {"lint"}, {"epic", "ls"}, {"epic", "show", epic}, {"epic", "search", "box"},
+		{"board"}, {"lint"}, {"epic", "ls"}, {"epic", "show", epic}, {"epic", "search", "epic"},
 		{"vocab", "error-kinds"}, {"schema", "task"}, {"version"},
 	}
 	for _, args := range readers {
@@ -193,7 +184,7 @@ func (r *lockProbeReader) Read(p []byte) (int, error) {
 func TestStdinIsReadBeforeTheBoardLockIsTaken(t *testing.T) {
 	initStore(t)
 	dir := os.Getenv(app.EnvDir)
-	id := addTask(t, "target", "-s", "ready")
+	id := addTask(t, "target", "--lane", "ready")
 	cases := []struct {
 		stdin string
 		args  []string
@@ -202,9 +193,9 @@ func TestStdinIsReadBeforeTheBoardLockIsTaken(t *testing.T) {
 		{"a title\nanother\n", []string{"add", "--stdin"}},
 		{`{"title":"batched"}` + "\n", []string{"add", "--batch", "-"}},
 		{"a body\n", []string{"add", "with body", "--body", "-"}},
-		{"a box body\n", []string{"epic", "add", "box", "--body", "-"}},
+		{"an epic body\n", []string{"epic", "add", "epic", "--body", "-"}},
 		{"replaced\n", []string{"edit", id, "--body", "-"}},
-		{"SetStatus-task: " + id + " done\n", []string{"apply", "--on", "open"}},
+		{"SetLane-task: " + id + " done\n", []string{"apply", "--on", "open"}},
 		{"closing word\n", []string{"done", id, "--note", "-"}},
 	}
 	for _, c := range cases {

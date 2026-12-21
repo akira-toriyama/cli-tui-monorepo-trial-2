@@ -38,8 +38,8 @@ const (
 )
 
 // Key is one settable config key: Section "" means a top-level key; Dynamic
-// marks a section whose key names are operator-chosen ([alias]), where Name is
-// the section itself.
+// marks a table whose key names are operator-chosen ([lint.severity]), where
+// Name is the table itself.
 type Key struct {
 	Section string
 	Name    string
@@ -68,11 +68,6 @@ func BoardKeys() []Key { return structKeys(reflect.TypeOf(raw{})) }
 // UserEntryKeys is the settable-key vocabulary of one [[board]] entry of the
 // user-level config, derived from its raw decode struct the same way.
 func UserEntryKeys() []Key { return structKeys(reflect.TypeOf(rawBoard{})) }
-
-// UserKeys is the settable-key vocabulary of the user-level config's own
-// sections ([session]) — everything in it that is not a [[board]] entry (an
-// array of tables is addressed per entry, by UserEntryKeys).
-func UserKeys() []Key { return structKeys(reflect.TypeOf(rawGlobal{})) }
 
 func structKeys(t reflect.Type) []Key {
 	var keys []Key
@@ -103,10 +98,6 @@ func structKeys(t reflect.Type) []Key {
 				}
 				keys = append(keys, Key{Section: tag, Name: stag, Kind: kindOf(sf.Type)})
 			}
-			continue
-		}
-		if ft.Kind() == reflect.Map {
-			keys = append(keys, Key{Section: tag, Name: tag, Kind: KindString, Dynamic: true})
 			continue
 		}
 		keys = append(keys, Key{Name: tag, Kind: kindOf(ft)})
@@ -160,7 +151,7 @@ func KeyVocabulary(keys []Key) []string {
 }
 
 // ParseCLIValue turns the CLI argument into the key's typed value. A slice is
-// comma-split (the -s/-l comma convention), items trimmed, empties dropped; a
+// comma-split (the --lane/-l comma convention), items trimmed, empties dropped; a
 // bool takes exactly true/false; an int must parse whole. The typed value is
 // what the caller renders, reports in the envelope, and validates.
 func ParseCLIValue(k Key, s string) (any, error) {
@@ -462,9 +453,8 @@ func findKeyLine(lines []string, start, end int, key string) (int, bool) {
 var bareKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // renderKey spells a key for a line the editor writes: bare when TOML allows
-// it, a basic string otherwise (an alias named 日本 or "has space" is a
-// legitimate key — written bare it was not TOML at all, and the set failed
-// as "report this").
+// it, a basic string otherwise (日本 or "has space" is a legitimate key —
+// written bare it was not TOML at all, and the set failed as "report this").
 func renderKey(key string) string {
 	if bareKeyPattern.MatchString(key) {
 		return key

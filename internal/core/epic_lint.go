@@ -15,21 +15,25 @@ import (
 //
 // Rules:
 //   - epic-required   (error) an OPEN task with no epic, once the board has any
+//     — only on a board that asks for it (requireEpic)
 //   - epic-missing    (error) a task pointing at an epic that does not exist
 //   - epic-closed     (warn)  an open task under a closed epic
+//   - epic-other-repo (warn)  an open task under an open epic that shares no
+//     repo with it; several under one epic fold into one finding on the epic
 //   - epic-multi-active (error) two active epics naming the same repo
 //   - epic-no-active  (warn)  a repo with open work but no active epic
 //   - epic-id-pattern / epic-duplicate-id (error) the id-shape backstops
 //   - epic-dep-missing / epic-dep-cycle (error), epic-dep-open (warn) — the
 //     epic dep graph rules (epic_deps.go)
 //   - epic-successor-missing / epic-successor-dep (error),
-//     epic-successor-closed / epic-successor-standing (warn) — an open box's
+//     epic-successor-closed / epic-successor-standing (warn) — an open epic's
 //     declared successor (epic_successor.go)
 //
 // terminal is the configured terminal-lane set: a done or parked task predating
-// the box it would have belonged to is not a defect, so those are exempt from
-// epic-required. epicIDPattern may be nil (skip the shape check).
-func EpicProblems(idx *Index, epics []Epic, terminal map[string]bool, epicIDPattern *regexp.Regexp) []Problem {
+// the epic it would have belonged to is not a defect, so those are exempt from
+// epic-required. epicIDPattern may be nil (skip the shape check). requireEpic is
+// the board's [lint].epic_required switch.
+func EpicProblems(idx *Index, epics []Epic, terminal map[string]bool, epicIDPattern *regexp.Regexp, requireEpic bool) []Problem {
 	var out []Problem
 
 	byID := make(map[string]*Epic, len(epics))
@@ -47,12 +51,14 @@ func EpicProblems(idx *Index, epics []Epic, terminal map[string]bool, epicIDPatt
 		}
 	}
 
-	// epic-required fires only once the board HAS a box. A board that never
-	// declared one has not adopted the feature, and erroring on every task there
-	// would be noise the reader learns to ignore — the failure mode a lint code
-	// cannot recover from. Declaring the first epic is what turns membership into
-	// a requirement.
-	out = append(out, epicMembershipProblems(idx, byID, terminal, len(epics) > 0)...)
+	// epic-required is the board's to switch on ([lint].epic_required), because
+	// nothing in furrow breaks on an unfiled task: `next` hands one out beside
+	// the active epic's members, and `-q no:epic` lists them. Until v11 it fired
+	// on every board with an epic, on the claim that an unfiled task is invisible
+	// to next's epic scope — which the scope's own rule (EpicScope.admits in
+	// internal/app) contradicts. Switched on, it still waits for the board's
+	// first epic: with none there is nothing to file a task under.
+	out = append(out, epicMembershipProblems(idx, byID, terminal, requireEpic && len(epics) > 0)...)
 	out = append(out, activeEpicProblems(idx, epics, terminal)...)
 	out = append(out, epicDepProblems(epics)...)
 	out = append(out, epicSuccessorProblems(epics)...)
@@ -62,18 +68,20 @@ func EpicProblems(idx *Index, epics []Epic, terminal map[string]bool, epicIDPatt
 }
 
 // epicMembershipProblems covers the task->epic edge: unfiled, dangling, and
-// filed-under-a-closed-box.
+// filed-under-a-closed-epic.
 func epicMembershipProblems(idx *Index, byID map[string]*Epic, terminal map[string]bool, requireMembership bool) []Problem {
 	var out []Problem
+	strangers := map[string][]Problem{} // epic id -> its epic-other-repo members, in index order
+	var strangerEpics []*Epic           // those epics, in first-seen order
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if terminal[t.Status] {
-			continue // a finished task predating its box is not a defect
+		if terminal[t.Lane] {
+			continue // a finished task predating its epic is not a defect
 		}
 		if t.Epic == "" {
-			// An ERROR, not a warn, and deliberately not enforced at `add`: capture
-			// stays frictionless, but an unfiled task is invisible to `next`'s epic
-			// scoping, so nothing but lint would ever mention it again.
+			// An ERROR, not a warn, because the board that switched it on did so
+			// to gate on it, and deliberately not enforced at `add`: capture
+			// stays frictionless.
 			if requireMembership {
 				out = append(out, Problem{SevError, "epic-required", t.ID,
 					"open task has no epic — file it with `furrow set " + t.ID + " -e <epic>`"})
@@ -86,15 +94,111 @@ func epicMembershipProblems(idx *Index, byID map[string]*Epic, terminal map[stri
 			continue
 		}
 		if !e.IsOpen() {
-			// Warn, not error: closing a box ahead of its tail is untidy, not broken,
+			// Warn, not error: closing an epic ahead of its tail is untidy, not broken,
 			// and the data is intact. It clears when the task closes, moves to a
 			// terminal lane, is re-filed, or the epic is reopened.
 			out = append(out, Problem{SevWarn, "epic-closed", t.ID, fmt.Sprintf(
 				"epic %s is closed but this task is still open — re-file it (`furrow set %s -e <epic>`) or run `furrow epic reopen %s`",
 				t.Epic, t.ID, t.Epic)})
+			continue
+		}
+		if msg := epicOtherRepoMsg(t, e); msg != "" {
+			if len(strangers[e.ID]) == 0 {
+				strangerEpics = append(strangerEpics, e)
+			}
+			strangers[e.ID] = append(strangers[e.ID], Problem{SevWarn, "epic-other-repo", t.ID, msg})
+		}
+	}
+	// One member keeps the per-task line (id = the task, the fix spelled for
+	// it). Several under one epic fold into ONE problem on the epic, every id in
+	// the message — epic-no-active's fold, for its reason: an epic that reaches
+	// into many repos while naming one (a fleet-wide change filed under its hub
+	// repo) printed a line per member, 27 of them for one epic on the board that
+	// asked for this rule, and a wall the reader scrolls past no longer warns.
+	for _, e := range strangerEpics {
+		ps := strangers[e.ID]
+		if len(ps) == 1 {
+			out = append(out, ps[0])
+			continue
+		}
+		ids := make([]string, len(ps))
+		for i, p := range ps {
+			ids[i] = p.ID
+		}
+		sort.Strings(ids) // by id, not by board position: a reorder must not reword the finding
+		out = append(out, Problem{SevWarn, "epic-other-repo", e.ID, fmt.Sprintf(
+			"%d open member tasks share no repo with this epic (%s): %s — re-file them (`furrow set <id> -e <epic>`), or add their repos to the epic (`furrow epic set %s --add-repo <repo>`)",
+			len(ps), strings.Join(e.Repos, ", "), strings.Join(ids, ", "), e.ID)})
+	}
+	return out
+}
+
+// EpicOtherRepoProblems is the epic-other-repo rule on its own, over tasks a
+// write has just filed or re-homed: the same finding, under the same
+// exemptions, that EpicProblems reports on a lint run — so the command that
+// put a task in another repo's epic can say so at once, where lint says it at
+// the next run. A task in a terminal lane, with no epic, or under an epic
+// that is missing or closed has none (the last two are other findings). One
+// problem per task, never folded: a write names the tasks it just wrote.
+func EpicOtherRepoProblems(tasks []*Task, epics []Epic, terminal map[string]bool) []Problem {
+	byID := make(map[string]*Epic, len(epics))
+	for i := range epics {
+		byID[epics[i].ID] = &epics[i]
+	}
+	var out []Problem
+	for _, t := range tasks {
+		if terminal[t.Lane] || t.Epic == "" {
+			continue
+		}
+		e, ok := byID[t.Epic]
+		if !ok || !e.IsOpen() {
+			continue
+		}
+		if msg := epicOtherRepoMsg(t, e); msg != "" {
+			out = append(out, Problem{SevWarn, "epic-other-repo", t.ID, msg})
 		}
 	}
 	return out
+}
+
+// epicOtherRepoMsg is the epic-other-repo finding for t filed under e, "" when
+// there is none. The two sides are the repos each names: the epic's, and the
+// task's own plus its assignee repo — a task delegated to a repo of the epic
+// is that repo's work, filed in that repo's epic, whichever repo it belongs
+// to. A side that names no repo (a draft; an epic of no repo) has nothing to
+// disagree with. Names compare case-folded, as repos do everywhere.
+//
+// A warn, never an error: an epic that reaches into another repo is legal, and
+// only its owner knows whether the task was filed in the wrong epic or the
+// epic lists repos its work does not touch. Sharing ONE repo is enough — a
+// task of one repo among an epic's several is the ordinary cross-repo epic,
+// and warning on "not a subset" fired on 139 of 341 open tasks of the board
+// that asked for this rule, against 13 for "nothing in common".
+func epicOtherRepoMsg(t *Task, e *Epic) string {
+	mine := append([]string(nil), t.Repos...)
+	if t.AssigneeRepo != "" && !hasRepoFold(mine, t.AssigneeRepo) {
+		mine = append(mine, t.AssigneeRepo)
+	}
+	if len(mine) == 0 || len(e.Repos) == 0 {
+		return ""
+	}
+	for _, r := range mine {
+		if hasRepoFold(e.Repos, r) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("epic %s is of %s and this task of %s — no repo in common: re-file the task (`furrow set %s -e <epic>`), or add its repo to the epic (`furrow epic set %s --add-repo <repo>`)",
+		e.ID, strings.Join(e.Repos, ", "), strings.Join(mine, ", "), t.ID, e.ID)
+}
+
+// hasRepoFold reports whether repos names repo, case-folded.
+func hasRepoFold(repos []string, repo string) bool {
+	for _, r := range repos {
+		if strings.EqualFold(r, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // activeEpicProblems covers the per-repo `active` invariant, in both directions.
@@ -110,7 +214,7 @@ func activeEpicProblems(idx *Index, epics []Epic, terminal map[string]bool) []Pr
 	// A repo name compares case-insensitively, as every match of one does
 	// (anyRepoMatch), so both maps below are keyed by fold(r). #489 folded the
 	// slot map alone and the idle lookup joined it by the task's raw spelling,
-	// so a box spelled Foo-Bar/baz covered no open work spelled the same way
+	// so an epic spelled Foo-Bar/baz covered no open work spelled the same way
 	// (t-5h94). A problem names the repo in the smallest spelling the live
 	// entities carry, never the fold's: the fold is a key, not a name.
 	spelling := map[string]string{} // fold(r) -> the spelling to report
@@ -122,7 +226,7 @@ func activeEpicProblems(idx *Index, epics []Epic, terminal map[string]bool) []Pr
 		return k
 	}
 
-	// fold(repo) -> the open+active epics naming it, each once: a box listing
+	// fold(repo) -> the open+active epics naming it, each once: an epic listing
 	// one repo in two spellings holds one slot, not two.
 	activeByRepo := map[string][]string{}
 	for i := range epics {
@@ -150,20 +254,20 @@ func activeEpicProblems(idx *Index, epics []Epic, terminal map[string]bool) []Pr
 			len(ids), repo, strings.Join(ids, ", "))})
 	}
 
-	// The other direction: a repo carrying open work with no box open. furrow
+	// The other direction: a repo carrying open work with no epic open. furrow
 	// deliberately does not pick the next epic when one is closed — choosing is the
 	// judgement call — so this warning is what does the nagging until a human does.
 	//
-	// Like epic-required it stays quiet on a board that has declared no epics at
-	// all: nagging a board to activate one of the zero boxes it has is noise, and a
-	// warning that fires on every clean board is one the reader stops reading.
+	// It stays quiet on a board that has declared no epics at all: nagging a
+	// board to activate one of the zero epics it has is noise, and a warning
+	// that fires on every clean board is one the reader stops reading.
 	if len(epics) == 0 {
 		return out
 	}
 	openRepos := map[string]bool{}
 	for i := range idx.Tasks {
 		t := &idx.Tasks[i]
-		if terminal[t.Status] {
+		if terminal[t.Lane] {
 			continue
 		}
 		for _, r := range t.Repos {

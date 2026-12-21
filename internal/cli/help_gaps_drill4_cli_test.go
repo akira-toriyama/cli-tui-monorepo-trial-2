@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,16 +17,16 @@ func TestSetHelpNamesTheZoneABareDueIsReadIn(t *testing.T) {
 	initStore(t)
 	mustRun(t, "config", "set", "due.timezone", "Asia/Tokyo")
 	id := addTask(t, "load-in", "--due", "2026-03-02T16:00")
-	var rows []struct {
+	var row struct {
 		Due string `json:"due"`
 	}
-	if err := json.Unmarshal([]byte(mustRun(t, "--json", "show", id)), &rows); err != nil || len(rows) != 1 {
+	if err := json.Unmarshal([]byte(mustRun(t, "--json", "show", id)), &row); err != nil {
 		t.Fatalf("show: %v", err)
 	}
-	if rows[0].Due != "2026-03-02T07:00:00Z" {
-		t.Errorf("due = %q, want 16:00 JST stored as 07:00Z", rows[0].Due)
+	if row.Due != "2026-03-02T07:00:00Z" {
+		t.Errorf("due = %q, want 16:00 JST stored as 07:00Z", row.Due)
 	}
-	if help, _ := run(t, "set", "--help"); !strings.Contains(help, "read in the board's [due].timezone") {
+	if help := flatHelp(t, "set"); !strings.Contains(help, "read in the board's [due].timezone") {
 		t.Errorf("set --help does not say which zone a bare --due is read in")
 	}
 }
@@ -36,43 +37,52 @@ func TestSetRepeatAloneReanchorsToTheExistingDue(t *testing.T) {
 	initStore(t)
 	id := addTask(t, "tally", "--due", "2026-03-02", "--repeat", "weekly")
 	mustRun(t, "set", id, "--repeat", "every 2 weeks")
-	var rows []struct {
+	var row struct {
 		Repeat       string `json:"repeat"`
 		RepeatAnchor string `json:"repeat_anchor"`
 	}
-	if err := json.Unmarshal([]byte(mustRun(t, "--json", "show", id)), &rows); err != nil || len(rows) != 1 {
+	if err := json.Unmarshal([]byte(mustRun(t, "--json", "show", id)), &row); err != nil {
 		t.Fatalf("show: %v", err)
 	}
-	if !strings.Contains(rows[0].Repeat, "INTERVAL=2") || !endOfLocalDay(t, rows[0].RepeatAnchor, 2026, 3, 2) {
-		t.Errorf("repeat %q anchor %q, want the new rule bound to the existing due", rows[0].Repeat, rows[0].RepeatAnchor)
+	if !strings.Contains(row.Repeat, "INTERVAL=2") || !endOfLocalDay(t, row.RepeatAnchor, 2026, 3, 2) {
+		t.Errorf("repeat %q anchor %q, want the new rule bound to the existing due", row.Repeat, row.RepeatAnchor)
 	}
-	if help, _ := run(t, "set", "--help"); !strings.Contains(help, "--repeat alone re-anchors the rule to the due the task already carries") {
+	if help := flatHelp(t, "set"); !strings.Contains(help, "--repeat alone re-anchors the rule to the due the task already carries") {
 		t.Errorf("set --help does not say what --repeat alone does")
 	}
 }
 
-// reschedule #2: with no -s, ls lists every lane — done and the terminal
-// lanes included.
-func TestLsHelpSaysTheDefaultSpansEveryLane(t *testing.T) {
+// reschedule #2, as v11 answers it: with no --lane, ls lists every lane's open
+// tasks — the parked lanes included, the closed ones behind --all — and the
+// help says so.
+func TestLsHelpSaysWhatTheDefaultLists(t *testing.T) {
 	initStore(t)
 	shipped := addTask(t, "shipped")
 	mustRun(t, "done", shipped)
-	addTask(t, "parked", "-s", "icebox")
-	var rows []struct {
-		Status string `json:"status"`
+	addTask(t, "parked", "--lane", "icebox")
+	lanesOf := func(args ...string) string {
+		t.Helper()
+		var rows []struct {
+			Lane string `json:"lane"`
+		}
+		if err := json.Unmarshal([]byte(mustRun(t, append([]string{"--json", "ls"}, args...)...)), &rows); err != nil {
+			t.Fatal(err)
+		}
+		var lanes []string
+		for _, r := range rows {
+			lanes = append(lanes, r.Lane)
+		}
+		slices.Sort(lanes)
+		return strings.Join(lanes, ",")
 	}
-	if err := json.Unmarshal([]byte(mustRun(t, "--json", "ls")), &rows); err != nil {
-		t.Fatal(err)
+	if got := lanesOf(); got != "icebox" {
+		t.Errorf("bare ls = %q, want the icebox row alone", got)
 	}
-	lanes := map[string]bool{}
-	for _, r := range rows {
-		lanes[r.Status] = true
+	if got := lanesOf("--all"); got != "done,icebox" {
+		t.Errorf("ls --all = %q, want the done row and the icebox row", got)
 	}
-	if len(rows) != 2 || !lanes["done"] || !lanes["icebox"] {
-		t.Errorf("bare ls = %v, want the done row and the icebox row", rows)
-	}
-	if help, _ := run(t, "ls", "--help"); !strings.Contains(help, "done and the terminal lanes included") {
-		t.Errorf("ls --help does not say the default spans every lane")
+	if help := flatHelp(t, "ls"); !strings.Contains(help, "the parked lanes included") || !strings.Contains(help, "--all adds the closed tasks") {
+		t.Errorf("ls --help does not say what the default lists")
 	}
 }
 
@@ -80,6 +90,7 @@ func TestLsHelpSaysTheDefaultSpansEveryLane(t *testing.T) {
 // with the exit-2 envelope on stderr beside it when an error is among them.
 func TestLintHelpNamesTheJSONShape(t *testing.T) {
 	initStore(t)
+	mustRun(t, "config", "set", "lint.severity.due-overdue", "error")
 	addTask(t, "late", "--due", "2000-01-01")
 	fe, stdout, _ := execCLI(t, "", "--json", "lint")
 	var findings []struct {
@@ -99,8 +110,8 @@ func TestLintHelpNamesTheJSONShape(t *testing.T) {
 	}
 	// The harness captures the envelope as the structured error the binary
 	// prints to stderr; stdout must still be the whole array.
-	if fe == nil || exitOf(fe) != 2 || overdue != 1 {
-		t.Errorf("error %+v, %d due-overdue finding(s) — want exit 2 and one finding in the stdout array", fe, overdue)
+	if fe == nil || exitOf(fe) != 1 || fe.Kind != "lint-errors" || overdue != 1 {
+		t.Errorf("error %+v, %d due-overdue finding(s) — want exit 1 (lint-errors) and one finding in the stdout array", fe, overdue)
 	}
 	if help, _ := run(t, "lint", "--help"); !strings.Contains(help, "ONE top-level array of {severity, code, id, message}") {
 		t.Errorf("lint --help does not name the --json shape")

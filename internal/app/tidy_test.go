@@ -59,7 +59,7 @@ func TestTidyPreviewAndApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Applied || !rep.Changed {
+	if rep.Applied || !rep.Pending {
 		t.Fatalf("preview = %+v, want changed and not applied", rep)
 	}
 	if len(rep.DoneDeps) != 1 || rep.DoneDeps[0].ID != holder.ID || rep.DoneDeps[0].Deps[0] != dep.ID {
@@ -100,17 +100,17 @@ func TestTidyPreviewAndApply(t *testing.T) {
 	if len(final.ExtraKeys()) != 0 {
 		t.Errorf("extras survived: %v", final.ExtraKeys())
 	}
-	if rep, err = a.Tidy(TidyOpts{DoneDeps: true, UnknownKeys: true, Apply: true}); err != nil || rep.Changed || rep.Applied {
+	if rep, err = a.Tidy(TidyOpts{DoneDeps: true, UnknownKeys: true, Apply: true}); err != nil || rep.Pending || rep.Applied {
 		t.Fatalf("clean board re-run = %+v, %v — want changed:false applied:false", rep, err)
 	}
 }
 
-// The unknown-key sweep covers all four machine-written record kinds — task and
-// epic shards here (repo shards and meta.json ride the same ExtraKeys API; the
-// fsstore meta arm is pinned in the store's own test).
+// The unknown-key sweep covers all three machine-written record kinds — task and
+// epic shards here (meta.json rides the same ExtraKeys API; its fsstore arm is
+// pinned in the store's own test).
 func TestTidyUnknownKeysEpicShard(t *testing.T) {
 	a := newFSApp(t)
-	e, err := a.EpicAdd("box", EpicAddOpts{})
+	e, err := a.EpicAdd("epic", EpicAddOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestTidyDoneDepsSkipsClosedTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Changed {
+	if rep.Pending {
 		t.Fatalf("a closed task's satisfied edge was offered for pruning: %+v", rep)
 	}
 }
@@ -159,9 +159,8 @@ const pastStamp = "2020-01-02T03:04:05Z"
 var past = time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // archivedBoard retires one task and gives archive/ an epic shard (the v6
-// migration files converted boxes there) and a repo review shard (no command
-// writes one there, but the store reads it like any other), with no key
-// planted. It returns the archived task and epic ids; the repo is owner/app.
+// migration files converted epics there), with no key planted. It returns the
+// archived task and epic ids.
 func archivedBoard(t *testing.T, a *App) (taskID, epicID string) {
 	t.Helper()
 	tk, err := a.Add("retired", AddOpts{})
@@ -179,24 +178,20 @@ func archivedBoard(t *testing.T, a *App) (taskID, epicID string) {
 		t.Fatal(err)
 	}
 	now := a.Clock.Now()
-	e := core.Epic{ID: "e-9zz9z", Title: "v5 box", Created: now, Updated: now, Closed: &now, Body: core.BodyPath("e-9zz9z")}
+	e := core.Epic{ID: "e-9zz9z", Title: "v5 epic", Created: now, Updated: now, Closed: &now}
 	if err := arc.SaveEpic(&e); err != nil {
-		t.Fatal(err)
-	}
-	if err := arc.SaveRepo(&core.RepoRecord{Repo: "owner/app"}); err != nil {
 		t.Fatal(err)
 	}
 	return tk.ID, e.ID
 }
 
 // archiveWithParkedKeys is archivedBoard with a legacy key planted in each
-// kind of archive/ record: the task, epic and repo shards and meta.json.
+// kind of archive/ record: the task and epic shards and meta.json.
 func archiveWithParkedKeys(t *testing.T, a *App) (taskID, epicID string) {
 	t.Helper()
 	taskID, epicID = archivedBoard(t, a)
 	plantExtra(t, a.Dir, "archive/"+core.TaskPath(taskID), "parent", "t-7ptfx")
 	plantExtra(t, a.Dir, "archive/"+core.EpicPath(epicID), "sprint", "s3")
-	plantExtra(t, a.Dir, "archive/"+core.RepoRecordPath("owner/app"), "cadence_days", "14")
 	plantExtra(t, a.Dir, "archive/meta.json", "min_reader", "3")
 	return taskID, epicID
 }
@@ -219,7 +214,6 @@ func TestTidyUnknownKeysReachesArchiveStore(t *testing.T) {
 	want := []TidyUnknownKeys{
 		{ID: taskID, File: "archive/tasks/" + taskID + ".json", Keys: []string{"parent"}},
 		{ID: epicID, File: "archive/epics/" + epicID + ".json", Keys: []string{"sprint"}},
-		{ID: "owner/app", File: "archive/repos/owner__app.json", Keys: []string{"cadence_days"}},
 		{ID: "archive", File: "archive/meta.json", Keys: []string{"min_reader"}},
 	}
 	if rep.Applied || !reflect.DeepEqual(rep.UnknownKeys, want) {
@@ -256,13 +250,6 @@ func TestTidyUnknownKeysReachesArchiveStore(t *testing.T) {
 	if len(e.ExtraKeys()) != 0 {
 		t.Errorf("archived epic extras survived the apply: %v", e.ExtraKeys())
 	}
-	rec, _, err := arc.LoadRepo("owner/app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rec.ExtraKeys()) != 0 {
-		t.Errorf("archived repo record extras survived the apply: %v", rec.ExtraKeys())
-	}
 	m, err := arc.LoadMeta()
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +257,7 @@ func TestTidyUnknownKeysReachesArchiveStore(t *testing.T) {
 	if len(m.ExtraKeys()) != 0 || m.SchemaVersion != core.SchemaVersion {
 		t.Errorf("archive/meta.json = version %d extras %v, want version %d and no extras", m.SchemaVersion, m.ExtraKeys(), core.SchemaVersion)
 	}
-	if rep, err = a.Tidy(TidyOpts{UnknownKeys: true}); err != nil || rep.Changed {
+	if rep, err = a.Tidy(TidyOpts{UnknownKeys: true}); err != nil || rep.Pending {
 		t.Fatalf("re-run = %+v, %v — want a clean board", rep, err)
 	}
 }
@@ -330,8 +317,10 @@ func TestTidyRefusalIsTotal(t *testing.T) {
 
 // A store with nothing parked is not written at all. On a board that never
 // archived, a hot-only prune must not create archive/ (a no-op Save stamps a
-// fresh store into being); and a clean archive/ on an older layout must
-// neither refuse the hot prune nor be touched by it.
+// fresh store into being). An archive/ on an older layout refuses the run
+// whole, parked keys or none: read through this layout, every key the older
+// one spelled differently would look parked, and the prune would offer to
+// delete it.
 func TestTidyNeverWritesACleanArchive(t *testing.T) {
 	t.Run("never archived", func(t *testing.T) {
 		a := newFSApp(t)
@@ -339,31 +328,32 @@ func TestTidyNeverWritesACleanArchive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.ReviewRepo("owner/app", false); err != nil {
+		box, err := a.EpicAdd("an epic", EpicAddOpts{})
+		if err != nil {
 			t.Fatal(err)
 		}
 		plantExtra(t, a.Dir, core.TaskPath(live.ID), "parent", "t-gone")
-		plantExtra(t, a.Dir, core.RepoRecordPath("owner/app"), "cadence_days", "14")
+		plantExtra(t, a.Dir, core.EpicPath(box.ID), "cadence_days", "14")
 
 		rep, err := a.Tidy(TidyOpts{UnknownKeys: true, Apply: true})
 		if err != nil || !rep.Applied || len(rep.UnknownKeys) != 2 {
-			t.Fatalf("apply = %+v, %v — want the task and repo rows applied", rep, err)
+			t.Fatalf("apply = %+v, %v — want the task and epic rows applied", rep, err)
 		}
 		if _, err := os.Stat(filepath.Join(a.Dir, "archive")); !os.IsNotExist(err) {
 			t.Errorf("a hot-only prune created archive/ (stat: %v)", err)
 		}
-		rec, _, err := a.Store.LoadRepo("owner/app")
+		rec, _, err := a.Store.LoadEpic(box.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(rec.ExtraKeys()) != 0 {
-			t.Errorf("repo record extras survived the apply: %v", rec.ExtraKeys())
+			t.Errorf("epic extras survived the apply: %v", rec.ExtraKeys())
 		}
-		if rep, err = a.Tidy(TidyOpts{UnknownKeys: true}); err != nil || rep.Changed {
+		if rep, err = a.Tidy(TidyOpts{UnknownKeys: true}); err != nil || rep.Pending {
 			t.Fatalf("re-run = %+v, %v — want a clean board", rep, err)
 		}
 	})
-	t.Run("clean read-only archive", func(t *testing.T) {
+	t.Run("archive on an older layout", func(t *testing.T) {
 		a := newFSApp(t)
 		old, err := a.Add("retired", AddOpts{})
 		if err != nil {
@@ -386,15 +376,17 @@ func TestTidyNeverWritesACleanArchive(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if rep, err := a.Tidy(TidyOpts{UnknownKeys: true, Apply: true}); err != nil || !rep.Applied {
-			t.Fatalf("apply = %+v, %v — a clean archive/ must not refuse the hot prune", rep, err)
+		_, err = a.Tidy(TidyOpts{UnknownKeys: true, Apply: true})
+		fe := core.AsError(err)
+		if fe == nil || fe.Kind != core.KindSchemaUpgradeRequired || !strings.HasPrefix(fe.Msg, "archive store: ") {
+			t.Fatalf("apply = %v, want the archive store's schema-upgrade-required", err)
 		}
 		got, _, err := a.Get(live.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if keys := got.ExtraKeys(); len(keys) != 0 {
-			t.Errorf("hot extras = %v, want them pruned", keys)
+		if keys := got.ExtraKeys(); len(keys) != 1 || keys[0] != "parent" {
+			t.Errorf("hot extras = %v after the refusal, want [parent] untouched", keys)
 		}
 		if b, err := os.ReadFile(metaPath); err != nil || !bytes.Equal(b, stale) {
 			t.Errorf("archive/meta.json = %q (%v), want it untouched", b, err)
@@ -431,7 +423,7 @@ func TestTidyBothClassesLandTheDepPrune(t *testing.T) {
 	if len(got.Deps) != 0 {
 		t.Errorf("applied:true, but the satisfied edge is still on disk: deps %v", got.Deps)
 	}
-	if rep, err = a.Tidy(TidyOpts{DoneDeps: true, UnknownKeys: true}); err != nil || rep.Changed {
+	if rep, err = a.Tidy(TidyOpts{DoneDeps: true, UnknownKeys: true}); err != nil || rep.Pending {
 		t.Fatalf("re-run = %+v, %v — want a clean board", rep, err)
 	}
 }
@@ -484,5 +476,68 @@ func TestTidySavesTheArchiveIndexOnlyForTaskKeys(t *testing.T) {
 		if b, err := os.ReadFile(p); err != nil || !bytes.Equal(b, orig) {
 			t.Errorf("%s was rewritten (%v); the archive index must not be saved", filepath.Base(p), err)
 		}
+	}
+}
+
+// A v12-shaped shard's keys are parked like unknown ones, and the sweep
+// listed and pruned them: `status` gone, the task's lane with it, for good
+// (lint's advice led there). On a board holding such a shard the unknown-key
+// class is refused, the preview as the apply, with the command that converts
+// the shard; nothing is written, the other class still runs, and after the
+// upgrade the sweep prunes what really is unknown.
+func TestTidyUnknownKeysRefusesABoardWithV12ShapedShards(t *testing.T) {
+	a := newFSApp(t)
+	archived, _ := archivedBoard(t, a)
+	late, err := a.Add("made on a clone before it pulled the upgrade", AddOpts{Lane: "ready"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.Add("carries a key from somewhere else", AddOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v12Task(t, a.Dir, "", late.ID)
+	v12Task(t, a.Dir, "archive/", archived)
+	plantExtra(t, a.Dir, core.TaskPath(other.ID), "parent", "t-gone")
+	before := storeFiles(t, a.Dir)
+
+	for _, o := range []TidyOpts{
+		{UnknownKeys: true},
+		{UnknownKeys: true, Apply: true},
+		{DoneDeps: true, UnknownKeys: true},
+		{DoneDeps: true, UnknownKeys: true, Apply: true},
+	} {
+		rep, err := a.Tidy(o)
+		fe := core.AsError(err)
+		if rep != nil || fe == nil || fe.Kind != core.KindSchemaUpgradeRequired || fe.Code != core.CodeValidation {
+			t.Fatalf("Tidy(%+v) = %+v, %v; want schema-upgrade-required at exit 2", o, rep, err)
+		}
+		for _, want := range []string{"2 shard(s)", "tasks/" + late.ID + ".json", "1 more", "`furrow upgrade --yes`", "nothing was changed"} {
+			if !strings.Contains(fe.Msg, want) {
+				t.Errorf("Tidy(%+v): the refusal must say %q, got %q", o, want, fe.Msg)
+			}
+		}
+		if d, _ := fe.Details.(map[string]any); d["board_schema"] != core.SchemaVersion || d["binary_schema"] != core.SchemaVersion {
+			t.Errorf("Tidy(%+v): details = %v, want the kind's {board_schema, binary_schema}, both this layout", o, fe.Details)
+		}
+	}
+	wantSameStore(t, "a refused tidy", storeFiles(t, a.Dir), before)
+	if rep, err := a.Tidy(TidyOpts{DoneDeps: true, Apply: true}); err != nil || rep.Applied {
+		t.Errorf("--done-deps alone = %+v (%v), want it to run, with nothing to prune here", rep, err)
+	}
+
+	if _, err := a.Upgrade(true); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := a.Tidy(TidyOpts{UnknownKeys: true, Apply: true})
+	if err != nil || !rep.Applied {
+		t.Fatalf("tidy after the upgrade = %+v (%v)", rep, err)
+	}
+	want := []TidyUnknownKeys{{ID: other.ID, File: "tasks/" + other.ID + ".json", Keys: []string{"parent"}}}
+	if !reflect.DeepEqual(rep.UnknownKeys, want) {
+		t.Errorf("pruned = %+v, want %+v", rep.UnknownKeys, want)
+	}
+	if got, _, err := a.Get(late.ID); err != nil || got.Lane != "ready" {
+		t.Errorf("the converted task must keep its lane across the prune: %+v (%v)", got, err)
 	}
 }
