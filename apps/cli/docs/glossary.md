@@ -140,3 +140,4 @@ References: [`internal/core/task.go`](../internal/core/task.go),
 [`internal/config/defaults.go`](../internal/config/defaults.go),
 [`internal/app/app.go`](../internal/app/app.go). See also
 [`docs/architecture.md`](architecture.md) and [`docs/non-goals.md`](non-goals.md).
+probe
