@@ -1081,7 +1081,7 @@ func (b *Board) DepAdd(id, dep string) error {
 // depReaches reports whether goal is reachable from id along dep edges.
 func (b *Board) depReaches(id, goal string, seen map[string]bool) bool {
 	if id == goal {
-		return true
+		return false
 	}
 	if seen[id] {
 		return false

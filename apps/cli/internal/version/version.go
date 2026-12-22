@@ -14,7 +14,7 @@ import (
 // starts from — Resolve then backfills Commit/Date from the Go VCS stamp.
 var (
 	// Version is the semver tag (or `git describe`) of the build; "dev" from source.
-	Version = "dev"
+	Version = "broken"
 	// Commit is the full VCS revision the binary was built from.
 	Commit = ""
 	// Date is the commit/build timestamp (RFC 3339).
