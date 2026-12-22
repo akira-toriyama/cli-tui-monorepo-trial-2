@@ -3,7 +3,8 @@ name: install-pins-cli
 # Measurement only (do not merge): the fixed installer, pinned the way a fleet
 # repository would pin it. The corrupt job must fail.
 on:
-  pull_request:
+  push:
+    branches: [wo/install-measure]
 
 permissions: {}
 
@@ -11,10 +12,10 @@ jobs:
   pin:
     permissions:
       contents: read
-    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@apps/cli/v12.1.0-rc.1
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@apps/cli/v12.1.0
   corrupt:
     permissions:
       contents: read
-    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@apps/cli/v12.1.0-rc.1
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@apps/cli/v12.1.0
     with:
       corrupt: true
