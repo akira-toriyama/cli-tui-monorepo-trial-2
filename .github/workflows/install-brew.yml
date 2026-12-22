@@ -4,7 +4,7 @@ name: install-brew
 # the cask furrow's users have today.
 on:
   pull_request:
-    types: [opened, reopened]
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
@@ -63,4 +63,4 @@ jobs:
         run: |
           set -euxo pipefail
           brew reinstall --cask furrow; furrow --version
-          brew uninstall furrow; ! command -v furrow
+          brew uninstall furrow; hash -r; ! command -v furrow

@@ -4,7 +4,7 @@ name: install-nix
 # installed before the move.
 on:
   pull_request:
-    types: [opened, reopened]
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
@@ -43,8 +43,8 @@ jobs:
           nix profile install "git+file://$PWD?ref=main" || exit 1
           "$HOME/.nix-profile/bin/furrow" version
           git reset -q --hard origin/main
-          nix profile upgrade --all; echo "upgrade, per-line flakes: exit $?"
+          nix profile upgrade --all && echo "upgrade, per-line flakes: ok" || echo "upgrade, per-line flakes: exit $?"
           "$HOME/.nix-profile/bin/furrow" version
           git reset -q --hard origin/wo/root-flake-reexport
-          nix profile upgrade --all; echo "upgrade, root flake: exit $?"
+          nix profile upgrade --all && echo "upgrade, root flake: ok" || echo "upgrade, root flake: exit $?"
           "$HOME/.nix-profile/bin/furrow" version
