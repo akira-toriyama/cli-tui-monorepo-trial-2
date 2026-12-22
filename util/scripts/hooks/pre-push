@@ -22,13 +22,13 @@ top="$(git rev-parse --show-toplevel)"
 # have yet, so a rebase counts and a merged origin/main does not. --cc adds what
 # a merge commit itself changed. A deleted ref has an all-zero local side.
 files="$(while read -r _ local _ _; do
-  case "$local" in *[!0]*) ;; *) continue ;; esac
+  [ -n "$(printf %s "$local" | tr -d 0)" ] || continue
   git -c core.quotePath=false log --format= --name-only --no-renames --cc "$local" --not --remotes="${1:-origin}" || exit 1
 done)"
 [ -n "$files" ] || exit 0
 
 lines="$(printf '%s\n' "$files" | sed -n 's#^"*apps/\([^/]*\)/.*#\1#p' | sort -u)"
-if printf '%s\n' "$files" | grep -qv '^"*apps/[^/]*/'; then
+if printf '%s\n' "$files" | grep -v '^"*apps/[^/]*/' >/dev/null; then
   lines="$(cd "$top/apps" && ls -d -- */scripts/check.sh | cut -d/ -f1)"
 fi
 
