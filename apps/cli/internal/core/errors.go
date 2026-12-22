@@ -119,6 +119,9 @@ func ExitCode(err error) int {
 	}
 	var fe *Error
 	if errors.As(err, &fe) {
+		if fe.Code == CodeValidation {
+			return 1
+		}
 		return int(fe.Code)
 	}
 	return int(CodeInternal)
