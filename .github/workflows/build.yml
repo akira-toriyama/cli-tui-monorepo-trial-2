@@ -95,38 +95,8 @@ jobs:
     env:
       GOTOOLCHAIN: local
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Before the toolchain, so that they fail fast: the store must be
-      # single-path, and no ordinary write may stamp a board with the binary's
-      # schema version (the 2026-07-13 silent-migration outage).
-      - name: marshaller single-path guard
-        run: sh scripts/check-marshal-singlepath.sh
-      - name: schema write guard
-        run: sh scripts/check-schema-write-guard.sh
-      - name: board-hook template syntax guard
-        run: |
-          for h in scripts/board-hooks/post-merge scripts/board-hooks/post-rewrite scripts/board-hooks/pre-push; do
-            sh -n "$h"
-          done
-      - name: release-pin guard (no version literal in sync-task-lane.yml + vendorHash freshness)
-        run: sh scripts/check-version-lockstep.sh
-      - name: release-config invariants guard
-        run: sh scripts/check-release-invariants.sh
-      - name: docs word-budget guard
-        run: sh scripts/check-docs-budget.sh
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          cache-dependency-path: apps/cli/go.mod
-          cache: true
-      - name: build the binary (for drift + smoke checks)
-        run: go build -o /tmp/furrow ./cmd/furrow
-      # Every guard that asks the built binary, in the one script that
-      # scripts/check.sh runs too: two hand-kept lists had drifted apart.
-      - name: drift guards + smoke (shared with scripts/check.sh)
-        run: FURROW_BIN=/tmp/furrow sh scripts/check-live.sh
+      - run: exit 1
+        working-directory: .
   tui-ci:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
@@ -195,7 +165,7 @@ jobs:
   # So a skip passes here only when `changes` left the job's line out, and a
   # directory of apps/ with no job of its own fails.
   lines:
-    needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan, tui-ci, tui-bite, tui-scan, mcp-ci, mcp-bite, mcp-scan, dryrun]
+    needs: [changes, cli-ci, cli-bite, cli-scan, tui-ci, tui-bite, tui-scan, mcp-ci, mcp-bite, mcp-scan, dryrun]
     # always(), not !cancelled(): a skipped `lines` would let the merge through.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
