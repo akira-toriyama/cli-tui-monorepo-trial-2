@@ -1,5 +1,7 @@
 # CLAUDE.md — `apps/cli`（furrow）
 
+目印（読み込みの測定用）: OBSIDIAN-72
+
 Guidance for working on furrow (and for furrow itself as a tool). どの線にも
 当てはまる規則（task の場所、hook、commit、release）は
 [root の CLAUDE.md](../../CLAUDE.md) にある。

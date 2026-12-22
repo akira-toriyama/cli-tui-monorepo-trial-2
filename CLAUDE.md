@@ -1,5 +1,7 @@
 # CLAUDE.md — furrow の repo 全体
 
+目印（読み込みの測定用）: KUMQUAT-41
+
 この repo は、task tracker の furrow と、その front-end を並べて置く。`apps/` の下の 1 つの directory を**線**と呼ぶ。
 線は、それぞれ別の Go module で、自分の binary と版を持つ。線の一覧は [README.md](README.md) の表にある。
 

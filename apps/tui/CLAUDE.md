@@ -1,5 +1,7 @@
 # CLAUDE.md — `apps/tui`（ridge）
 
+目印（読み込みの測定用）: PELICAN-93
+
 どの線にも当てはまる規則（furrow との関係、task の場所、hook、commit、release）は
 [root の CLAUDE.md](../../CLAUDE.md) にある。Terms are canonical in
 [glossary.md](glossary.md) (add or rename a term in the same PR as the code
