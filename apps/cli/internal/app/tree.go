@@ -30,7 +30,7 @@ import (
 // so "direct members" and "the whole subtree" are the same set. (v5's
 // --progress-recursive existed only because containers could contain containers.)
 type Progress struct {
-	Done  int `json:"finished"`
+	Done  int `json:"done"`
 	Total int `json:"total"`
 }
 
