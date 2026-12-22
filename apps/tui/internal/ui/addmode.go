@@ -290,3 +290,5 @@ func (m *Model) addLayer() *lg.Layer {
 			th.dim.Render(pad("⏎ create · esc cancel · ^c quit · more via the edit menu", inner))+"\n"+
 			strings.Join(hintRows, "\n"))
 }
+
+// probe
