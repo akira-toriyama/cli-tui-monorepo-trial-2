@@ -14,6 +14,9 @@ path = "apps/tui" # ridge: tags apps/tui/vX.Y.Z
 [[packages]]
 path = "apps/mcp" # empty third line: tags apps/mcp/vX.Y.Z
 
+[[packages]]
+path = "apps/probe" # tags apps/probe/vX.Y.Z
+
 [commit]
 
 # The gemoji vocabulary: https://github.com/github/gemoji

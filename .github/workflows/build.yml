@@ -106,3 +106,14 @@ jobs:
     uses: $/.github/workflows/go-bite.yml
     with:
       working-directory: apps/tui
+
+  probe-ci:
+    uses: $/.github/workflows/go-ci.yml
+    with:
+      working-directory: apps/probe
+      gotoolchain: local
+
+  probe-bite:
+    uses: $/.github/workflows/go-bite.yml
+    with:
+      working-directory: apps/probe

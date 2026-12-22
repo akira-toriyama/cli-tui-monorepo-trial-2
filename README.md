@@ -16,6 +16,7 @@
 |---|---|---|---|
 | `furrow` | The tracker, a command line for you and your agent | `brew install akira-toriyama/tap/furrow` | [apps/cli](apps/cli/README.md) |
 | `ridge` | A keyboard-first kanban in the terminal. It runs `furrow`, so install both | `brew install akira-toriyama/tap/ridge` | [apps/tui](apps/tui/README.md) |
+| `probe` | An empty line | none | [apps/probe](apps/probe/README.md) |
 
 Each tool is released on its own, under the tags `apps/<directory>/vX.Y.Z` on the [releases page](../../releases). The [furrow README](apps/cli/README.md#install) has the other ways to install it and how to verify a download.
 
