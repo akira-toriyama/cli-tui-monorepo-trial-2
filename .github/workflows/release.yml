@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   draft:
-    uses: akira-toriyama/glyph/.github/workflows/release.yml@v8.1.0
+    uses: akira-toriyama/glyph/.github/workflows/release.yml@v8.1.1
     permissions:
       contents: write
       pull-requests: read
