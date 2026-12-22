@@ -138,7 +138,7 @@ func emitActionable(a *app.App, tasks []core.Task) error {
 // output only) — the agent's worklist of metadata to fix.
 type revisitView struct {
 	core.Task
-	Signals []core.RevisitReason `json:"signals"`
+	Signals []core.RevisitReason `json:"revisit"`
 }
 
 // signalTrailer is the human row's rendering of a task's revisit signals:
