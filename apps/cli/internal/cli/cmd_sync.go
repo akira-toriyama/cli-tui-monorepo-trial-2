@@ -446,11 +446,11 @@ func newSyncCmd() *cobra.Command {
 	}
 	c.Flags().StringVarP(&message, "message", "m", "", "auto-commit message (default \""+app.DefaultSyncMessage+"\"; a Furrow-sync attribution trailer is always appended)")
 	// Not --body: on add / edit / epic add that flag IS the markdown (t-dv7h).
-	c.Flags().StringSliceVar(&bodies, "include-body", nil, "also commit the hand-edited bodies/<id>.md of these task or epic ids (repeatable; comma-separated)")
+	c.Flags().StringSliceVar(&bodies, "with-body", nil, "also commit the hand-edited bodies/<id>.md of these task or epic ids (repeatable; comma-separated)")
 	c.Flags().BoolVar(&allBodies, "all-bodies", false, "commit every dirty body (the pre-scoping sweep; only on a checkout that is yours alone)")
 	c.Flags().BoolVar(&pullOnly, "pull-only", false, "fetch and rebase only: commit nothing and never push (the sync of a clone that only reads the board)")
 	// Each of the three shapes the commit a pull-only sync does not make.
-	for _, f := range []string{"message", "include-body", "all-bodies"} {
+	for _, f := range []string{"message", "with-body", "all-bodies"} {
 		c.MarkFlagsMutuallyExclusive("pull-only", f)
 	}
 	return c
