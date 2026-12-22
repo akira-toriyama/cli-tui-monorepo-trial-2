@@ -216,10 +216,11 @@ jobs:
   # The required check, in place of the jobs it needs: a job that `if` skips
   # reports success, and a skipped reusable reports without its inner job's name.
   # So a skip passes here only when `changes` left the job's line out, and a
-  # directory of apps/ with no job of its own fails.
+  # directory of apps/ with no job of its own fails. No other workflow may report
+  # a check of this name: until this job starts, that one would pass for it.
   lines:
     needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan, tui-ci, tui-bite, tui-scan, mcp-ci, mcp-bite, mcp-scan, dryrun]
-    # always(), not !cancelled(): a skipped `lines` would let the merge through.
+    # Without always(), a job that fails skips `lines`, and the merge goes through.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
