@@ -111,7 +111,6 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
           go-version-file: ${{ inputs.go-version-file && format('{0}/{1}', inputs.working-directory, inputs.go-version-file) || '' }}
-          cache-dependency-path: ${{ inputs.working-directory }}/go.mod
           cache: true
 
       # OS-independent, so one leg is enough.
