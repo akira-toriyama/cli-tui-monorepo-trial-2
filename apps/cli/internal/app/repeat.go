@@ -34,7 +34,7 @@ import (
 type RepeatReport struct {
 	Created   *string    `json:"occurrence"` // the next occurrence's id; null when the series ended
 	Due       *time.Time `json:"due"`        // the occurrence's promised instant; null when the series ended
-	Skipped   int        `json:"lapsed"`     // occurrences that lapsed between the one this close settled and the close
+	Skipped   int        `json:"skipped"`    // occurrences that lapsed between the one this close settled and the close
 	Completed bool       `json:"completed"`
 	Settled   *time.Time `json:"settled"` // the later day a bare-date close settled, at its 23:59:59; null otherwise
 }
