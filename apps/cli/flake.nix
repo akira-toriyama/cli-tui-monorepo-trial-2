@@ -10,7 +10,7 @@
   # #127 changed go.sum without re-pinning, and every nix build after it failed
   # on a hash mismatch until the audit that added this guard noticed).
   #
-  # go.sum sha256: 1efee42bcf7b32ed08df13d7675e8835d673e201300aeb471468c392bca845d5
+  # go.sum sha256: cd7610b1f7c6573ac660e0b91b0b3ebe48e83d2d6d9f8411ff50f140a3357cef
   description = "Clonable, git-native plain-text task tracker — an alternative to GitHub Projects/Issues (per-task JSON shards + markdown bodies)";
 
   inputs = {
@@ -38,7 +38,7 @@
           pname = "furrow";
           inherit version;
           src = ./.;
-          vendorHash = "sha256-3QSbvMxM0lu+nja/LSJxF+GeCoIZ93J0ytzRxq5FnmM=";
+          vendorHash = "sha256-eY7ooD9Ub4k/TYbNTvoHDR1fPnJrJmcKYrZR5tE0I+U=";
           ldflags = [
             "-s" "-w"
             "-X github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/cli/v12/internal/version.Version=${version}"
