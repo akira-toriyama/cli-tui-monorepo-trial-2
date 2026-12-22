@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"time"
 )
 
@@ -503,7 +504,8 @@ type FieldPatch struct {
 // they need none. A value QSpellable refuses cannot be spelled at all and is
 // passed through unchanged — refuse it before it reaches here.
 func QTerm(field, value string) string {
-	if strings.ContainsAny(value, " \t\r\n,") {
+	// furrow refuses a bare U+3000 or NBSP, and reads a bare quote as one.
+	if strings.ContainsAny(value, ",'") || strings.ContainsFunc(value, unicode.IsSpace) {
 		return field + `:"` + value + `"`
 	}
 	return field + ":" + value

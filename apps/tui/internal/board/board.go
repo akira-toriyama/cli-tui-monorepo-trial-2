@@ -747,7 +747,7 @@ func ParseDue(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	if dueOffset.MatchString(s) {
 		n, err := strconv.Atoi(s[:len(s)-1]) // Atoi keeps the sign
-		if err == nil {
+		if err == nil && n != 0 { // furrow refuses a zero offset
 			unit := map[byte]time.Duration{
 				'm': time.Minute,
 				'h': time.Hour,
