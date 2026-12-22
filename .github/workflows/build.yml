@@ -45,7 +45,7 @@ jobs:
           printf '%s\n' "all=$all" "due=$due" | tee -a "$GITHUB_OUTPUT"
   cli-ci:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/cil')
     uses: $/.github/workflows/go-ci.yml
     with:
       working-directory: apps/cli
