@@ -399,7 +399,7 @@ permissions:
   pull-requests: write
 jobs:
   sync:
-    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/sync-task-lane.yml@apps/cli/v12.0.0
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/sync-task-lane.yml@apps/cli/v12.1.0
     secrets:
       PROJECTS_WRITE_PAT: ${{ secrets.PROJECTS_WRITE_PAT }}
 ```
