@@ -146,7 +146,7 @@ func emitArchive(rep *app.ArchiveReport, dry, byID bool, days int, repos []strin
 			if repos == nil {
 				repos = []string{}
 			}
-			payload["older_than_days"] = days
+			payload["older_than_days"] = fmt.Sprintf("%dd", days)
 			payload["repos"] = repos
 		}
 		emitObject(payload)
