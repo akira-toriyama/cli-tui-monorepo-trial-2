@@ -963,7 +963,7 @@ func (s *seriesReports) collect(tasks []*core.Task, reps []*app.RepeatReport) {
 func (s *seriesReports) annotate(t *core.Task) map[string]any {
 	var m map[string]any
 	if r := s.byID[t.ID]; r != nil {
-		m = mergeExtra(m, map[string]any{"repeat_report": r})
+		m = mergeExtra(m, map[string]any{"repeat": r})
 	}
 	if ws := s.warns[t.ID]; len(ws) > 0 {
 		m = mergeExtra(m, map[string]any{"repeat_warnings": ws})
