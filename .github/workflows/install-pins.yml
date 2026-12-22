@@ -1,0 +1,53 @@
+name: install-pins
+
+# Measurement only (do not merge): the fleet's caller, at each form of the pin.
+# The tracker is this repository and the credential is this run's read-only
+# token, so no board is in reach.
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  bare-tag:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/sync-task-lane.yml@v11.0.0
+    with:
+      tracker-repo: cli-tui-monorepo-trial-2
+    secrets:
+      PROJECTS_WRITE_PAT: ${{ secrets.GITHUB_TOKEN }}
+  line-tag-as-it-is:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/sync-task-lane.yml@apps/cli/v12.0.0
+    with:
+      tracker-repo: cli-tui-monorepo-trial-2
+    secrets:
+      PROJECTS_WRITE_PAT: ${{ secrets.GITHUB_TOKEN }}
+  override:
+    permissions:
+      contents: read
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@main
+    with:
+      furrow-version: apps/cli/v12.0.0
+  override-corrupt:
+    permissions:
+      contents: read
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@main
+    with:
+      furrow-version: apps/cli/v12.0.0
+      corrupt: true
+  override-other-line:
+    permissions:
+      contents: read
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@main
+    with:
+      furrow-version: apps/tui/v0.1.0
+  branch:
+    permissions:
+      contents: read
+    uses: akira-toriyama/cli-tui-monorepo-trial-2/.github/workflows/install-task-lane.yml@main

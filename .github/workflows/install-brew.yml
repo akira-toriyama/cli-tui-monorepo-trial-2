@@ -1,0 +1,66 @@
+name: install-brew
+
+# Measurement only (do not merge): brew over the trial tap, and an upgrade from
+# the cask furrow's users have today.
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  brew:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      OLD_CASK: https://raw.githubusercontent.com/akira-toriyama/homebrew-tap/b3100f694d12522e05bea0b0b8c1381e6d95b2ae/Casks/furrow.rb
+      NEW_CASK: https://raw.githubusercontent.com/akira-toriyama/homebrew-cli-tui-monorepo-trial-2/22c85df4461997b2e413d1cf796006f27edbedcd/Casks/furrow.rb
+    steps:
+      - name: brew on PATH
+        run: |
+          command -v brew >/dev/null || { echo /home/linuxbrew/.linuxbrew/bin; echo /home/linuxbrew/.linuxbrew/sbin; } >> "$GITHUB_PATH"
+      - name: new install, both lines
+        run: |
+          set -euxo pipefail
+          brew --version; uname -sm
+          brew install akira-toriyama/cli-tui-monorepo-trial-2/furrow
+          brew install akira-toriyama/cli-tui-monorepo-trial-2/ridge
+          brew list --cask --versions
+          command -v furrow ridge
+          furrow --version; ridge -version
+          brew uninstall --cask furrow ridge
+          brew untap akira-toriyama/cli-tui-monorepo-trial-2
+      - name: today's user, 11.0.0 from the bare tag's URL
+        run: |
+          set -euxo pipefail
+          tap="$RUNNER_TEMP/homebrew-tap"; mkdir -p "$tap/Casks"; git init -q -b main "$tap"
+          git config --global user.name x; git config --global user.email x@example.com
+          curl -fsSL "$OLD_CASK" -o "$tap/Casks/furrow.rb"
+          grep -n 'version \|url' "$tap/Casks/furrow.rb"
+          git -C "$tap" add -A; git -C "$tap" commit -qm old
+          brew tap akira-toriyama/tap "file://$tap"
+          brew install akira-toriyama/tap/furrow
+          brew list --cask --versions; furrow --version
+      - name: the tap moves to the line's tag, then brew upgrade
+        run: |
+          set -euxo pipefail
+          tap="$RUNNER_TEMP/homebrew-tap"
+          curl -fsSL "$NEW_CASK" -o "$tap/Casks/furrow.rb"
+          grep -n 'version \|url' "$tap/Casks/furrow.rb"
+          git -C "$tap" commit -qam new
+          brew update
+          brew outdated --cask
+          brew upgrade furrow
+          brew list --cask --versions; furrow --version
+          brew outdated --cask
+      - name: a plain reinstall and uninstall still work
+        run: |
+          set -euxo pipefail
+          brew reinstall --cask furrow; furrow --version
+          brew uninstall furrow; ! command -v furrow

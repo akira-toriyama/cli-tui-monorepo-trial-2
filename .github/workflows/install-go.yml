@@ -1,0 +1,40 @@
+name: install-go
+
+# Measurement only (do not merge).
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      R: github.com/akira-toriyama/cli-tui-monorepo-trial-2
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - run: |
+          set -euxo pipefail
+          git ls-remote --tags "https://$R" 'apps/*'
+          export GOBIN="$RUNNER_TEMP/bin"
+          go install "$R/apps/cli/v12/cmd/furrow@latest"
+          go install "$R/apps/tui/cmd/ridge@latest"
+          "$GOBIN/furrow" version; "$GOBIN/ridge" -version
+          go version -m "$GOBIN/furrow" | sed -n 2,3p
+          go version -m "$GOBIN/ridge" | sed -n 2,3p
+      - name: the old path, against a repository that has moved
+        run: |
+          set -euxo pipefail
+          git clone -q --bare "https://$R" "$RUNNER_TEMP/furrow.git"
+          git config --global url."file://$RUNNER_TEMP/furrow.git".insteadOf https://github.com/akira-toriyama/furrow
+          export GOPRIVATE=github.com/akira-toriyama/furrow GOBIN="$RUNNER_TEMP/old" GOMODCACHE="$RUNNER_TEMP/mod"
+          mkdir -p "$RUNNER_TEMP/x"; cd "$RUNNER_TEMP/x"
+          old=github.com/akira-toriyama/furrow/v11
+          go list -m -versions "$old"
+          go install "$old/cmd/furrow@latest"
+          go version -m "$GOBIN/furrow" | sed -n 2,3p

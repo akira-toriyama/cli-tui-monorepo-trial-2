@@ -1,0 +1,50 @@
+name: install-nix
+
+# Measurement only (do not merge): each way to name the flake, and a profile
+# installed before the move.
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      R: github:akira-toriyama/cli-tui-monorepo-trial-2
+    steps:
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: per-line flakes
+        run: |
+          set -uxo pipefail
+          nix run "$R" -- version && exit 1
+          nix run "$R/v11.0.0" -- version || exit 1
+          nix run "$R?dir=apps/cli" -- version || exit 1
+          nix run "$R/apps/cli/v12.0.0?dir=apps/cli" -- version || exit 1
+          nix run "$R/wo/tui-flake?dir=apps/tui" -- -version || exit 1
+      - name: one root flake
+        run: |
+          set -euxo pipefail
+          nix run "$R/wo/root-flake-one" -- version
+          nix run "$R/wo/root-flake-one#ridge" -- -version
+      - name: a root flake that re-exports the lines
+        run: |
+          set -euxo pipefail
+          nix run "$R/wo/root-flake-reexport" -- version
+          nix run "$R/wo/root-flake-reexport#ridge" -- -version
+      - name: a profile from before the move, upgraded after it
+        run: |
+          set -uxo pipefail
+          git clone -q https://github.com/akira-toriyama/cli-tui-monorepo-trial-2 "$RUNNER_TEMP/r"
+          cd "$RUNNER_TEMP/r"
+          git checkout -q -B main 6db98b9
+          nix profile install "git+file://$PWD?ref=main" || exit 1
+          "$HOME/.nix-profile/bin/furrow" version
+          git reset -q --hard origin/main
+          nix profile upgrade --all; echo "upgrade, per-line flakes: exit $?"
+          "$HOME/.nix-profile/bin/furrow" version
+          git reset -q --hard origin/wo/root-flake-reexport
+          nix profile upgrade --all; echo "upgrade, root flake: exit $?"
+          "$HOME/.nix-profile/bin/furrow" version
