@@ -171,6 +171,30 @@ jobs:
       gotoolchain: local
       binary-path: ./cmd/ridge
 
+  mcp-ci:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
+    uses: $/.github/workflows/go-ci.yml
+    with:
+      working-directory: apps/mcp
+      gotoolchain: local
+
+  mcp-bite:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
+    uses: $/.github/workflows/go-bite.yml
+    with:
+      working-directory: apps/mcp
+
+  mcp-scan:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/mcp
+      gotoolchain: local
+      binary-path: .
+
   dryrun:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.due != '[]'
@@ -194,7 +218,7 @@ jobs:
   # So a skip passes here only when `changes` left the job's line out, and a
   # directory of apps/ with no job of its own fails.
   lines:
-    needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan, tui-ci, tui-bite, tui-scan, dryrun]
+    needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan, tui-ci, tui-bite, tui-scan, mcp-ci, mcp-bite, mcp-scan, dryrun]
     # always(), not !cancelled(): a skipped `lines` would let the merge through.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
