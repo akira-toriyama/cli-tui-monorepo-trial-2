@@ -10,12 +10,18 @@ name: publish
 #   published, files short  build and attach over the public release
 #   published, files whole  Latest and the tap only
 # The `release` trigger is the same path for a draft published by hand, which is
-# public without files until this run attaches them.
+# public without files until this run attaches them. Under immutable releases
+# nothing can attach them: that version stays empty, and the next one follows it.
+#
+# A candidate takes the same command, before the release it leads to:
+#   gh workflow run publish.yml -f tag=apps/cli/v12.1.0-rc.1
+# glyph drafts none, so the run cuts one from the line's draft (v12.1.0), with
+# that draft's commit and notes. It becomes a prerelease; Latest and the tap stay.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The draft to release, as the releases page names it (apps/cli/vX.Y.Z)"
+        description: "The draft to release, as the releases page names it (apps/cli/vX.Y.Z), or a candidate of it (apps/cli/vX.Y.Z-rc.N)"
         required: true
         type: string
   release:
@@ -42,6 +48,8 @@ jobs:
       id-token: write
       attestations: write
       actions: read
+    outputs:
+      prerelease: ${{ steps.state.outputs.prerelease }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -51,20 +59,43 @@ jobs:
         run: |
           set -euo pipefail
           # shellcheck disable=SC2016 # GraphQL variables
-          q='query($o:String!,$n:String!,$t:String!){repository(owner:$o,name:$n){release(tagName:$t){databaseId isDraft tagCommit{oid} releaseAssets(first:100){nodes{name}}}}}'
-          rel="$(gh api graphql -F o="${GH_REPO%/*}" -F n="${GH_REPO#*/}" -F t="$TAG" -f query="$q" --jq '.data.repository.release // empty')"
-          [ -n "$rel" ] || { echo "::error::no release and no draft is named $TAG"; exit 1; }
-          id="$(jq -r .databaseId <<<"$rel")"
-          gh api "repos/$GH_REPO/releases/$id" > "$RUNNER_TEMP/release.json"
-          if [ "$(jq -r .isDraft <<<"$rel")" = true ]; then
-            state=draft sha="$(jq -r .target_commitish "$RUNNER_TEMP/release.json")"
-          else
-            sha="$(jq -r .tagCommit.oid <<<"$rel")"
+          q='query($o:String!,$n:String!,$t:String!){repository(owner:$o,name:$n){release(tagName:$t){databaseId isDraft tagCommit{oid} immutable releaseAssets(first:100){nodes{name}}}}}'
+          named() { gh api graphql -F o="${GH_REPO%/*}" -F n="${GH_REPO#*/}" -F t="$1" -f query="$q" --jq '.data.repository.release // empty'; }
+          line="${TAG%/v*}" version="v${TAG##*/v}"
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # glyph's draft: what the publish step holds this run's commit and notes to.
+          draft="$line/${version%%-*}"
+          rel="$(named "$TAG")"
+          if [ -n "$rel" ] && [ "$(jq -r .isDraft <<<"$rel")" = false ]; then
+            id="$(jq -r .databaseId <<<"$rel")" sha="$(jq -r .tagCommit.oid <<<"$rel")" draft_id=""
             # checksums.txt is uploaded last, so it stands for the whole set.
             if jq -e '[.releaseAssets.nodes[].name] | index("checksums.txt")' <<<"$rel" >/dev/null; then state=whole; else state=short; fi
+            if [ "$state" = short ] && [ "$(jq -r .immutable <<<"$rel")" = true ]; then
+              echo "::error::$TAG was published without its files and is immutable, so they can never be attached. Leave it: deleting it would spend its tag name. Land a change on $line and release the version glyph drafts next"
+              exit 1
+            fi
+          else
+            src="$(named "$draft")"
+            if [ -z "$src" ] || [ "$(jq -r .isDraft <<<"$src")" = false ]; then
+              echo "::error::there is no draft named $draft to release $TAG from"
+              exit 1
+            fi
+            draft_id="$(jq -r .databaseId <<<"$src")"
+            gh api "repos/$GH_REPO/releases/$draft_id" > "$RUNNER_TEMP/draft.json"
+            state=draft id="$draft_id" sha="$(jq -r .target_commitish "$RUNNER_TEMP/draft.json")"
+            if [ "$prerelease" = true ]; then
+              # Cut again over a candidate an earlier run left unpublished: main
+              # has moved since, and that one names the old commit.
+              jq --arg tag "$TAG" '{tag_name: $tag, name: $tag, target_commitish, body, draft: true, prerelease: true}' "$RUNNER_TEMP/draft.json" > "$RUNNER_TEMP/candidate.json"
+              if [ -z "$rel" ]; then
+                id="$(gh api -X POST "repos/$GH_REPO/releases" --input "$RUNNER_TEMP/candidate.json" --jq .id)"
+              else
+                id="$(gh api -X PATCH "repos/$GH_REPO/releases/$(jq -r .databaseId <<<"$rel")" --input "$RUNNER_TEMP/candidate.json" --jq .id)"
+              fi
+            fi
           fi
           echo "$TAG: $state, release $id, commit $sha"
-          { echo "state=$state"; echo "id=$id"; echo "sha=$sha"; echo "line=${TAG%/v*}"; echo "version=v${TAG##*/v}"; } >> "$GITHUB_OUTPUT"
+          { echo "state=$state"; echo "id=$id"; echo "sha=$sha"; echo "line=$line"; echo "version=$version"; echo "prerelease=$prerelease"; echo "draft=$draft"; echo "draft-id=$draft_id"; } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.state.outputs.state != 'whole'
         with:
@@ -106,6 +137,9 @@ jobs:
           ID: ${{ steps.state.outputs.id }}
           SHA: ${{ steps.state.outputs.sha }}
           LINE: ${{ steps.state.outputs.line }}
+          PRERELEASE: ${{ steps.state.outputs.prerelease }}
+          DRAFT: ${{ steps.state.outputs.draft }}
+          DRAFT_ID: ${{ steps.state.outputs.draft-id }}
         run: |
           set -euo pipefail
           # glyph writes every draft it listed with draft: true, so a release.yml
@@ -119,18 +153,21 @@ jobs:
           # A merge to another line moves only the target. One to this line
           # changes the version or the notes, and these files lack it.
           notes() { jq -r .body "$1" | grep -v '^\*\*Full Changelog\*\*'; }
-          gh api "repos/$GH_REPO/releases/$ID" > "$RUNNER_TEMP/now.json"
-          if [ "$(jq -r .tag_name "$RUNNER_TEMP/now.json")" != "$TAG" ] || ! diff <(notes "$RUNNER_TEMP/release.json") <(notes "$RUNNER_TEMP/now.json"); then
-            echo "::error::$TAG's draft changed while this run built $SHA; run this again on the draft that stands now"
+          gh api "repos/$GH_REPO/releases/$DRAFT_ID" > "$RUNNER_TEMP/now.json"
+          if [ "$(jq -r .tag_name "$RUNNER_TEMP/now.json")" != "$DRAFT" ] || ! diff <(notes "$RUNNER_TEMP/draft.json") <(notes "$RUNNER_TEMP/now.json"); then
+            echo "::error::the draft $DRAFT changed while this run built $SHA; run this again on the draft that stands now"
             exit 1
           fi
+          # GitHub refuses a prerelease as Latest.
           latest=false
-          [ "$LINE" != "$LATEST_LINE" ] || latest=true
-          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -f target_commitish="$SHA" -f make_latest="$latest" --jq '"published \(.tag_name) at \(.published_at)"'
+          if [ "$LINE" = "$LATEST_LINE" ] && [ "$PRERELEASE" = false ]; then latest=true; fi
+          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -F prerelease="$PRERELEASE" -f target_commitish="$SHA" -f make_latest="$latest" --jq '"published \(.tag_name) at \(.published_at)"'
+      # Also after a failure: a draft published by hand takes Latest with it.
       - name: Latest is the newest release of its line
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          want="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' | grep "^$LATEST_LINE/v" | sort -V | tail -n 1)"
+          want="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' | grep -E "^$LATEST_LINE/v[0-9.]+$" | sort -V | tail -n 1)"
           have="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           if [ -n "$want" ] && [ "$want" != "$have" ]; then
             gh release edit "$want" --latest
@@ -139,7 +176,8 @@ jobs:
 
   cask:
     needs: release
-    if: ${{ !contains(inputs.tag || github.event.release.tag_name, '-') }}
+    # The tap holds one version of a line: the one `brew upgrade` hands out.
+    if: needs.release.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
