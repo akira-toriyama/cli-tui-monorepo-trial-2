@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+// probe
+
 // MarshalTask is the ONE path that serializes a single task to its shard bytes
 // (tasks/<id>.json); never call json.Marshal on a Task anywhere else
 // (scripts/check-marshal-singlepath.sh enforces this in CI).
