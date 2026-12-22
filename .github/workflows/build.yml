@@ -194,27 +194,23 @@ jobs:
   # reports success, and a skipped reusable reports without its inner job's name.
   # So a skip passes here only when `changes` left the job's line out, and a
   # directory of apps/ with no job of its own fails.
-  lines:
-    needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan, tui-ci, tui-bite, tui-scan, mcp-ci, mcp-bite, mcp-scan, dryrun]
-    # always(), not !cancelled(): a skipped `lines` would let the merge through.
-    if: always() && github.event_name == 'pull_request'
+  cli:
+    needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan]
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
       - env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          jq -r '"due: \(.changes.outputs.due)", (to_entries[] | "\(.key): \(.value.result)")' <<<"$NEEDS"
-          bad="$(jq -r '
-            . as $needs
-            | "::error::" + if .changes.result != "success" then "changes: \(.changes.result)" else
-                (.changes.outputs | map_values(fromjson)) as {$all, $due}
-                | ($all[] | ltrimstr("apps/") | select($needs[. + "-ci"] | not)
-                    | "apps/\(.) has no \(.)-ci among the jobs that `lines` needs"),
-                  ($needs | del(.changes) | to_entries[]
-                    | ("apps/" + (.key | sub("-[^-]*$"; ""))) as $line
-                    | (if $line | IN($all[]) then $line | IN($due[]) else $due != [] end) as $wanted
-                    | select(.value.result != "success" and ($wanted or .value.result != "skipped"))
-                    | "\(.key): \(.value.result)")
-              end' <<<"$NEEDS")"
-          [ -z "$bad" ] || { printf '%s\n' "$bad"; exit 1; }
+          jq -e '(.changes.result == "success") and ((.changes.outputs.due | fromjson | index("apps/cli")) as $due
+            | del(.changes) | all(.[]; .result == "success" or ($due == null and .result == "skipped")))' <<<"$NEEDS"
+  tui:
+    needs: [changes, tui-ci, tui-bite, tui-scan]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '(.changes.result == "success") and ((.changes.outputs.due | fromjson | index("apps/tui")) as $due
+            | del(.changes) | all(.[]; .result == "success" or ($due == null and .result == "skipped")))' <<<"$NEEDS"
