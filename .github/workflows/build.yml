@@ -214,3 +214,14 @@ jobs:
         run: |
           jq -e '(.changes.result == "success") and ((.changes.outputs.due | fromjson | index("apps/tui")) as $due
             | del(.changes) | all(.[]; .result == "success" or ($due == null and .result == "skipped")))' <<<"$NEEDS"
+  mcp:
+    needs:
+      - mcp-ci
+      - mcp-bite
+      - mcp-scan
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e "all(.[]; .result == \"success\")" <<<"$NEEDS"
