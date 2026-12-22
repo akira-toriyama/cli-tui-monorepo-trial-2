@@ -1,4 +1,4 @@
-# furrow
+# furrow one word over
 
 > An alternative to GitHub Projects / Issues — a clonable, git-native, plain-text task tracker you and your coding agent can both edit cleanly.
 
