@@ -98,6 +98,9 @@ func TestContractTheRefusalsRidgeCopiesAreFurrows(t *testing.T) {
 			t.Errorf("%s: furrow took `furrow %s`", tc.copied, strings.Join(tc.argv, " "))
 		}
 	}
+	if _, err := p.c.runStdin("refusal", []byte(" \n"), "edit", id, "--body", "-"); err == nil {
+		t.Error("SetBody: furrow took a blank body")
+	}
 	// The comma: --dep is a CSV flag, so the copy refuses an id holding one.
 	two, err := p.Add("二つ待つ", board.AddOptions{Repo: "lab/lab", Deps: []string{id, other}})
 	if err != nil {
@@ -255,5 +258,39 @@ func TestContractASyncConflictNamesItsPaths(t *testing.T) {
 	wantKind(t, err, "sync-conflict")
 	if !strings.HasPrefix(err.Error(), "conflicted paths: .furrow/tasks/"+id+".json") {
 		t.Errorf("the conflicted path must lead the message, got %q", err)
+	}
+}
+
+// QTerm and QFields against furrow's lexer. A value spelled wrong is not
+// always refused: `label:a,b` is a valid, broader query.
+//
+// bite-exempt: execs a real furrow binary and always skips where furrow is not
+// on PATH — which is CI's bite job, so the gate can never judge it there
+func TestContractTheQuerySpellingIsFurrows(t *testing.T) {
+	p, dir := newLabProvider(t)
+	// "needs" is what the value beside it would match, cut in two.
+	labels := []string{"a", "needs", "needs review"}
+	ids := map[string]string{}
+	for _, l := range labels {
+		id := labAdd(t, dir, "札つき")
+		if err := p.PersistFields(id, board.FieldPatch{AddLabels: []string{l}}); err != nil {
+			t.Fatalf("label %q: %v", l, err)
+		}
+		ids[l] = id
+	}
+	for _, l := range labels {
+		got, err := p.Query(board.QTerm("label", l))
+		if err != nil || !slices.Equal(got, []string{ids[l]}) {
+			t.Errorf("%s lists %v (%v), want only the task labelled %q", board.QTerm("label", l), got, err, l)
+		}
+	}
+	for _, sep := range []string{" ", "\t", "\r", "\n"} {
+		q := "label:a" + sep + "lane:done"
+		if n := len(board.QFields(q)); n != 2 {
+			t.Errorf("QFields(%q) gives %d terms, want 2", q, n)
+		}
+		if got, err := p.Query(q); err != nil || len(got) != 0 {
+			t.Errorf("%q lists %v (%v), want the AND of two terms: nothing", q, got, err)
+		}
 	}
 }
