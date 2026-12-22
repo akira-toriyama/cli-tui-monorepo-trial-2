@@ -36,3 +36,4 @@ go.work.sum
 # (akira-toriyama/projects), per CLAUDE.md. Gitignored so a stray `furrow init`
 # run from the repo root can never be committed into the code repo again.
 /.furrow/
+# probe
