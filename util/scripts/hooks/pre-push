@@ -1,31 +1,48 @@
 #!/bin/sh
-# pre-push hook: run the local CI mirror before anything is published.
+# pre-push hook: run the local CI mirror of each line the push changes, before
+# anything is published.
 #
-# Enable once per clone:  git config core.hooksPath scripts/hooks
+# Enable once per clone:  git config core.hooksPath util/scripts/hooks
 # Emergency bypass:       git push --no-verify
 #
-# Why this exists: two CI-only lint findings reached CI (PR #8, #10) because
-# a bare local `golangci-lint run` uses a smaller linter set than the hub
-# go-ci reusable. scripts/check.sh mirrors the CI invocation (its linter list
-# is byte-identical; the deltas are named at its head), and this hook makes
-# running it non-optional instead of a habit.
+# A line is a directory of apps/, and its mirror is apps/<line>/scripts/check.sh.
+# A change outside apps/ can break any line, so it runs every mirror there is.
 #
-# Deliberately NOT skip-when-tools-absent: a silent skip recreates the exact
-# hole this hook closes. If go/golangci-lint are missing or version-skewed,
-# check.sh fails loudly and the push is refused — fix the tools or bypass
-# consciously.
+# Deliberately NOT skip-when-tools-absent: a silent skip lets a CI-only lint
+# finding through (ridge's PR #8, #10). A missing or version-skewed tool, or a
+# line with no check.sh, refuses the push — fix it or bypass consciously.
 #
 # Known gap (accepted): core.hooksPath is relative, so a WORKTREE whose
-# checked-out branch predates scripts/hooks/ has no hook at all and pushes
-# silently. Pushing old branches from worktrees is rare here; an absolute
-# hooksPath would fix it but breaks the moment the clone moves.
-#
-# git exports GIT_DIR (and friends) to a hook. From the main checkout it is
-# the relative ".git" and harmless; from a linked worktree it is ABSOLUTE,
-# and every git the mirror's tests spawn in their own lab repos — and the
-# furrow source-build wrapper's `git archive` — then acts on THIS repo
-# instead ("remote origin already exists" from a contract test's lab,
-# 2026-09-28). The mirror wants the plain environment a shell has.
+# checked-out branch predates util/scripts/hooks/ has no hook at all and pushes
+# silently. An absolute hooksPath would fix it but breaks when the clone moves.
+set -eu
 top="$(git rev-parse --show-toplevel)"
+
+# The files of every commit the push publishes: what the remote's branches do not
+# have yet, so a rebase counts and a merged origin/main does not. --cc adds what
+# a merge commit itself changed. A deleted ref has an all-zero local side.
+files="$(while read -r _ local _ _; do
+  case "$local" in *[!0]*) ;; *) continue ;; esac
+  git -c core.quotePath=false log --format= --name-only --no-renames --cc "$local" --not --remotes="${1:-origin}" || exit 1
+done)"
+[ -n "$files" ] || exit 0
+
+lines="$(printf '%s\n' "$files" | sed -n 's#^"*apps/\([^/]*\)/.*#\1#p' | sort -u)"
+if printf '%s\n' "$files" | grep -qv '^"*apps/[^/]*/'; then
+  lines="$(cd "$top/apps" && ls -d -- */scripts/check.sh | cut -d/ -f1)"
+fi
+
+# git exports GIT_DIR (and friends) to a hook, from a linked worktree as an
+# ABSOLUTE path: every git that a check's tests run in their own scratch
+# repositories would then act on THIS one ("remote origin already exists" from a
+# contract test, 2026-09-28).
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
-exec "$top/scripts/check.sh"
+for line in $lines; do
+  [ -d "$top/apps/$line" ] || continue # the push deletes the line
+  echo "pre-push: apps/$line/scripts/check.sh" >&2
+  # git's ref list is this hook's stdin, and no check may read it.
+  "$top/apps/$line/scripts/check.sh" </dev/null || {
+    echo "pre-push: apps/$line/scripts/check.sh failed — nothing was pushed" >&2
+    exit 1
+  }
+done

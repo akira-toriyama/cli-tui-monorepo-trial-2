@@ -135,7 +135,7 @@ Much changed from v1. Each of these was hit and confirmed:
   (PR #8, #10). When the linter list changes, keep it byte-identical against
   the CI log.
 - **The pre-push hook enforces check.sh.** Once per clone:
-  `git config core.hooksPath scripts/hooks` (`git push --no-verify` only in an
+  `git config core.hooksPath util/scripts/hooks` (`git push --no-verify` only in an
   emergency).
 - **An implementation PR needs one review pass independent of the context that
   implemented it before merge** (a separate agent/session told explicitly to
