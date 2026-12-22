@@ -167,8 +167,8 @@ That repo was named `furrow-test` until 2026-12-12.
 
 - Commits: gitmoji-driven — the grammar is `glyph.toml`'s `template` (its
   sigil, not the gitmoji, drives release semver). Enable the hook once with
-  `git config core.hooksPath util/scripts/hooks`; its `commit-msg` is glyph's
-  generated script (regenerate, never hand-edit) — its comments say why
+  `git config core.hooksPath util/scripts/hooks`, and set the ssh keepalive its
+  `pre-push` names; `commit-msg` is glyph's generated script (regenerate, never hand-edit) — its comments say why
   only a convention violation stops the commit: CI is the authority.
   Spec: [CONTRIBUTING.md](https://github.com/akira-toriyama/.github/blob/main/CONTRIBUTING.md).
 - `go build ./...` and `go test ./...` must pass before finishing a turn.

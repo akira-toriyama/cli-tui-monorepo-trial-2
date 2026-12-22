@@ -3,7 +3,12 @@
 # anything is published.
 #
 # Enable once per clone:  git config core.hooksPath util/scripts/hooks
+#                         git config core.sshCommand 'ssh -o ServerAliveInterval=30'
 # Emergency bypass:       git push --no-verify
+#
+# git opens the connection before it runs this hook, and GitHub closes one that is
+# silent for about 8 minutes: without the keepalive, two lines' checks pass and the
+# push still dies with exit 141.
 #
 # A line is a directory of apps/, and its mirror is apps/<line>/scripts/check.sh.
 # A change outside apps/ can break any line, so it runs every mirror there is.
