@@ -47,10 +47,12 @@ path は、その線の directory から数える。同じ規則を 2 か所に�
 名前は 1 つだけ決める。directory の `apps/<名前>/`、scope、tag、CI の job の名前が、すべてそれになる。binary の名前は
 別でよい。
 
-1. `glyph.toml` に `[[packages]]` を足す pull request を、先に 1 本 merge する。その merge の commit に、始まりの tag
-   `apps/<名前>/v0.0.0` を打つ。
-2. `apps/<名前>/` に置く: `go.mod`（module は `<repo>/apps/<名前>`）、`.goreleaser.yaml`、`LICENSE`（archive に入る）、
-   `.gitignore`、`scripts/check.sh`、`README.md`、`CLAUDE.md`。
-3. `.github/workflows/build.yml` に `<名前>-ci` と `<名前>-bite`、`govulncheck.yml` に `<名前>-scan` を足す。忘れても、
-   落ちる検査は無い。furrow の JSON を読む線なら、`contract.yml` にも step を 1 つ足す。
-4. [README.md](README.md) の表に 1 行足す。
+1. 今の `main` に、始まりの tag `apps/<名前>/v0.0.0` を打って push する。無いと、次の pull request の
+   `version-preview` が落ちる。
+2. 残りを 1 つの pull request で足す:
+   - `apps/<名前>/`: `go.mod`（module は `<repo>/apps/<名前>`）、`.goreleaser.yaml`、`LICENSE`（archive に入る）、
+     `.gitignore`、`scripts/check.sh`、`README.md`、`CLAUDE.md`。
+   - `glyph.toml`: `[[packages]]` を 1 つ。
+   - `.github/workflows/`: `build.yml` に `<名前>-ci` と `<名前>-bite`、`govulncheck.yml` に `<名前>-scan`。忘れても、
+     落ちる検査は無い。furrow の JSON を読む線なら、`contract.yml` にも step を 1 つ。
+   - [README.md](README.md): 表に 1 行。
