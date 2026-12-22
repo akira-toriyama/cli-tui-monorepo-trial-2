@@ -20,7 +20,7 @@ import (
 type epicView struct {
 	core.Epic
 	Progress app.Progress `json:"progress"`
-	Stuck    bool         `json:"stuck"`
+	Stuck    bool         `json:"-"`
 	// OpenDeps are the deps still open (the unsatisfied "open after" edges) —
 	// derived, so it sits beside the stored deps set rather than replacing it.
 	// omitempty: an epic with no waits keeps the pre-v7 row shape.
