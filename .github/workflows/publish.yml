@@ -10,7 +10,8 @@ name: publish
 #   published, files short  build and attach over the public release
 #   published, files whole  Latest and the tap only
 # The `release` trigger is the same path for a draft published by hand, which is
-# public without files until this run attaches them.
+# public without files until this run attaches them. Under immutable releases
+# nothing can attach them: that version stays empty, and the next one follows it.
 #
 # A candidate takes the same command, before the release it leads to:
 #   gh workflow run publish.yml -f tag=apps/cli/v12.1.0-rc.1
@@ -58,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           # shellcheck disable=SC2016 # GraphQL variables
-          q='query($o:String!,$n:String!,$t:String!){repository(owner:$o,name:$n){release(tagName:$t){databaseId isDraft tagCommit{oid} releaseAssets(first:100){nodes{name}}}}}'
+          q='query($o:String!,$n:String!,$t:String!){repository(owner:$o,name:$n){release(tagName:$t){databaseId isDraft tagCommit{oid} immutable releaseAssets(first:100){nodes{name}}}}}'
           named() { gh api graphql -F o="${GH_REPO%/*}" -F n="${GH_REPO#*/}" -F t="$1" -f query="$q" --jq '.data.repository.release // empty'; }
           line="${TAG%/v*}" version="v${TAG##*/v}"
           case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
@@ -69,6 +70,10 @@ jobs:
             id="$(jq -r .databaseId <<<"$rel")" sha="$(jq -r .tagCommit.oid <<<"$rel")" draft_id=""
             # checksums.txt is uploaded last, so it stands for the whole set.
             if jq -e '[.releaseAssets.nodes[].name] | index("checksums.txt")' <<<"$rel" >/dev/null; then state=whole; else state=short; fi
+            if [ "$state" = short ] && [ "$(jq -r .immutable <<<"$rel")" = true ]; then
+              echo "::error::$TAG was published without its files and is immutable, so they can never be attached. Leave it: deleting it would spend its tag name. Land a change on $line and release the version glyph drafts next"
+              exit 1
+            fi
           else
             src="$(named "$draft")"
             if [ -z "$src" ] || [ "$(jq -r .isDraft <<<"$src")" = false ]; then
@@ -157,7 +162,9 @@ jobs:
           latest=false
           if [ "$LINE" = "$LATEST_LINE" ] && [ "$PRERELEASE" = false ]; then latest=true; fi
           gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -F prerelease="$PRERELEASE" -f target_commitish="$SHA" -f make_latest="$latest" --jq '"published \(.tag_name) at \(.published_at)"'
+      # Also after a failure: a draft published by hand takes Latest with it.
       - name: Latest is the newest release of its line
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           want="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' | grep -E "^$LATEST_LINE/v[0-9.]+$" | sort -V | tail -n 1)"
