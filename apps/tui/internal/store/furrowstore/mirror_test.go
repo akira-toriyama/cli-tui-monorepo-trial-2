@@ -45,7 +45,7 @@ func TestContractParseDueAnswersAsFurrowDoes(t *testing.T) {
 				"2026-10-02", "2026-09-06",
 				"2026-10-02T10:30", "2026-10-02T10:30:15", "2026-10-02 10:30", "2026-10-02 10:30:15",
 				"2026-10-02T10:30:00+09:00",
-				"+1d", "+2h", "-30m", "+1w",
+				"+1d", "+2h", "-30m", "+1w", "+0d",
 				"tomorrow", "2026-13-01", "10-02", "2026/10/02", "+1", "+1y", "++7d", "+999999999d",
 			} {
 				ferr := p.PersistFields(id, board.FieldPatch{Due: &s})
@@ -269,7 +269,7 @@ func TestContractASyncConflictNamesItsPaths(t *testing.T) {
 func TestContractTheQuerySpellingIsFurrows(t *testing.T) {
 	p, dir := newLabProvider(t)
 	// "needs" is what the value beside it would match, cut in two.
-	labels := []string{"a", "needs", "needs review"}
+	labels := []string{"a", "needs", "needs review", "it's", "全角　空白", "a\u00a0b"}
 	ids := map[string]string{}
 	for _, l := range labels {
 		id := labAdd(t, dir, "札つき")
