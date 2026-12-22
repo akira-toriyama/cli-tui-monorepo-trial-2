@@ -33,3 +33,10 @@ jobs:
       working-directory: apps/tui
       gotoolchain: local
       binary-path: ./cmd/ridge
+
+  mcp-scan:
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/mcp
+      gotoolchain: local
+      binary-path: .

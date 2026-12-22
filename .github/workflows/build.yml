@@ -106,3 +106,14 @@ jobs:
     uses: $/.github/workflows/go-bite.yml
     with:
       working-directory: apps/tui
+
+  mcp-ci:
+    uses: $/.github/workflows/go-ci.yml
+    with:
+      working-directory: apps/mcp
+      gotoolchain: local
+
+  mcp-bite:
+    uses: $/.github/workflows/go-bite.yml
+    with:
+      working-directory: apps/mcp
