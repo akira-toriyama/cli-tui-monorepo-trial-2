@@ -248,7 +248,7 @@ board older than the binary is **refused** (`schema-upgrade-required`; so is a
 read) rather than silently upgraded; only the explicit `furrow upgrade`
 moves the number. —
 *A board is shared by default: one clone, many machines, and — through each repo's
-pinned `sync-task-lane.yml@vX.Y.Z` — many binaries that are deliberately NOT the
+pinned `sync-task-lane.yml@apps/cli/vX.Y.Z` — many binaries that are deliberately NOT the
 newest. Raising the layout is therefore a **flag day** for every one of them, and
 a flag day cannot be a side effect. It was one, once: on 2026-07-13 a routine
 `furrow sync` from an unreleased source build migrated the shared central board
@@ -282,12 +282,12 @@ own (a **central board**); multi-machine and multi-repo use is git (clone +
 Notion, GitHub Projects, CCPM, Spec Kit) were explicitly dropped for assuming a
 remote backend.*
 
-### Any UI is a separate front-end, not part of this repo
-furrow is **CLI-only**. The one presentation layer in-repo is `internal/cli`;
-any interactive TUI or GUI lives in its own front-end repo and drives furrow
-through the **CLI/JSON contract** (it does not import furrow's Go packages). —
-*The front-end: **ridge** (a charm-v2 TUI). A rich hosted
-web or React UI remains out of scope.*
+### No UI in the furrow binary
+furrow is **CLI-only** (`internal/cli`). A TUI or GUI has its own Go module,
+binary and version. It drives furrow through the **CLI/JSON contract** and never
+imports its Go packages. — *UI libraries stay out of furrow's dependencies, and
+neither release waits for the other. The front-end: **ridge**
+([`apps/tui`](../../tui)). A rich hosted web or React UI is out of scope.*
 
 If web does happen, the first step is a *read-only* static viewer — Go
 `net/http` + `embed.FS` over the `tasks/*.json` shards, single binary, no Node

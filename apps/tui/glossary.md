@@ -3,16 +3,16 @@
 Its purpose is to keep the user and Claude Code from drifting apart on what a
 word means. A term is added or renamed in the **same PR** as the code change.
 Words that come from furrow are canonical in
-[furrow's glossary](https://github.com/akira-toriyama/furrow/blob/main/docs/glossary.md);
+[furrow's glossary](../cli/docs/glossary.md);
 only **words whose meaning was born on the ridge side** live here.
 
 ## Position
 
 | Term | Meaning |
 |---|---|
-| **ridge** | furrow's TUI front-end. This repo. |
+| **ridge** | furrow's TUI front-end, `apps/tui`. |
 | **vista** | furrow's GUI front-end (Tauri v2 + React). ridge's sibling. |
-| **front-end** | Something that drives furrow **through CLI/JSON** (the no-import contract and its reason: [CLAUDE.md](CLAUDE.md)). |
+| **front-end** | Something that drives furrow **through CLI/JSON** (the no-import contract: [furrow's non-goals](../cli/docs/non-goals.md#no-ui-in-the-furrow-binary)). |
 | **Provider** | The one door through which ridge reads and writes tasks (an interface). The port is declared by `internal/board`; the adapters are `internal/store/furrowstore` (execs `furrow`) and `internal/store/memstore` (the fixture). The division of labour between the Model and Persist* (the Model applies, the store records, Persists run off the UI thread) is canonical in the head of `internal/board/provider.go`. The exception is the **store-first** family (below). |
 | **store-first** (write) | A write that is **not** applied optimistically. Quick add, the epic family (`EpicAdd`/`EpicSet`/`EpicActivate`/`EpicDeactivate`/`EpicDone`/`EpicReopen`/`EpicDepAdd`/`EpicDepRm`) the Sweep's three (`Archive`/`Unarchive`/`Tidy`) and the two withdrawals (`Remove`/`EpicRemove`) — the list is canonical in the store-first section of `internal/board/provider.go`. The reason is that "what this write means" lives on furrow's side — activate **refuses rather than steals** the per-repo slot, add mints the id, progress/stuck/open_deps are furrow-derived. So the board changes nothing; the write rides the persist queue and **converges on the re-read after it lands**. A refusal needs no rollback (nothing was applied), but **if a store-first write landed earlier in the same drain, the re-read is still required** — otherwise that change stays off the board until the next `r` (`persistOp.noLocal` / `unreadLanded`). |
 | **persist queue** | The serial queue of optimistic writes (`internal/ui/persist.go`). One in flight at a time — a reorder's anchor (`--before <id>`) depends on the result of the write before it. On failure the rest is discarded and the store re-read = rollback. Quit waits for the drain. |

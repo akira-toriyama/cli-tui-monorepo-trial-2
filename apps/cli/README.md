@@ -1,20 +1,8 @@
 # furrow
 
-> An alternative to GitHub Projects / Issues — a clonable, git-native, plain-text task tracker you and your coding agent can both edit cleanly.
-
-**furrow** keeps your tasks as plain text *in a git repo*: structured metadata in one deterministic JSON shard per task, long-form prose in per-task Markdown files. The case against Issues is simple. An issue can't be cloned — plain text can, so the tracker works offline and greps with your code. An agent can *read and write* it with ordinary file and CLI operations, no API client. And because the tracker lives in git next to the work, a task's lane never drifts from reality — the same push that changes the code can change the task. Writes are byte-stable, so `git diff` only ever shows what actually changed.
-
-**When to reach for which.** GitHub Issues are the right tool for *intake from anyone* — a public inbox where a stranger can file a bug without write access to your repo. furrow is the opposite tool for the opposite job: *private, in-group* tasks for you and your agent. Its "you must be able to push to create a task" is **access control, not a defect** — the same permission boundary that guards your code guards your backlog.
-
-**Local and instant, not a round-trip.** Much of this GitHub *can* do — but through the API: online-only, rate-limited, a network round-trip per call. furrow does it against plain files on disk: milliseconds, offline, no quota. Backlinks are the concrete example — `show --backlinks` answers "which tasks mention this one?" (the `[[id]]` links in their bodies) by scanning local files, where the GitHub equivalent is an online "mentioned in" panel behind an API call.
-
-**Multi-person, honestly.** furrow is single-operator-first today, and that is the polished path. Several people *can* work one board — it is a git repo, so they clone, push, and `furrow sync` (per-task shards make concurrent edits a clean union). A person-directed `@mention` and a per-person task **assignee** do not exist today; they get decided when a second writer shows up ([built and not built](docs/non-goals.md#built-and-not-built)).
+The `furrow` command: how it is used, installed and wired up. What furrow is, and when to use it instead of GitHub Issues: [the repository's README](../../README.md).
 
 Written in Go (module `github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/cli/v12`, Go 1.26+). No database, no daemon, no cloud.
-
-> **Status:** **CLI-only** and shipping; the front-end ridge (a TUI) is
-> [`apps/tui`](../tui) — see [Status](#status), and the
-> [Releases page](https://github.com/akira-toriyama/furrow/releases) for downloads.
 
 ---
 
@@ -218,7 +206,7 @@ The layout version lives only in `meta.json`, never inside a shard, so a bump to
 
 That number is the **board's**, not the binary's — an **input** to every read and write, never an output. The gate has two sides, and the kind says which to fix:
 
-- **The board is newer than your furrow** → `schema-too-new`, exit 3. Update the binary (in CI: bump the `sync-task-lane.yml@vX.Y.Z` pin).
+- **The board is newer than your furrow** → `schema-too-new`, exit 3. Update the binary (in CI: bump the `sync-task-lane.yml@apps/cli/vX.Y.Z` pin).
 - **The board is older than your furrow** → `schema-upgrade-required`, exit 2, on reads and writes alike: a furrow carries no reader for a layout it does not write, so a session learns at `furrow brief`. `furrow sync` still pulls and pushes (another machine's upgrade arrives that way), and `board`, `doctor` and `upgrade` answer.
 
 No ordinary command migrates a board. `furrow upgrade` is the one raiser, and a **flag day**: afterwards no older furrow can use the board — pinned CI included. furrow cannot see those pins, so you keep the order:
@@ -226,7 +214,7 @@ No ordinary command migrates a board. `furrow upgrade` is the one raiser, and a 
 ```sh
 furrow board                # schema:   vN (board) / vM (binary) — OUTDATED: nothing reads or writes it until `furrow upgrade`
 # 1. release a furrow that ships the new layout
-# 2. bump every caller's sync-task-lane.yml@vX.Y.Z pin to it
+# 2. bump every caller's sync-task-lane.yml@apps/cli/vX.Y.Z pin to it
 furrow upgrade              # 3. preview: which stores change, and how many shards
 furrow upgrade --yes && furrow sync
 ```
@@ -265,7 +253,7 @@ It renders wherever Markdown does, not in the terminal. Keep screenshots small a
 
 ## Command reference
 
-furrow is CLI-only; the front-end (ridge, a TUI) is a separate repo that drives it through the CLI/JSON contract (see [Status](#status)).
+furrow is CLI-only; the front-end ridge (a TUI, [`apps/tui`](../tui)) drives it through the CLI/JSON contract.
 
 The table is **generated from the binary**: the cobra tree's `Use`/`Short`/aliases/flags are the single source of truth — `scripts/gen-command-table.sh` splices it in, and check.sh/CI fail when the block and the binary disagree — so no command or flag ships without appearing here, bar cobra's own `help`, `completion` and `-v/--version`. `furrow <cmd> --help` says the same one-liners; the [command notes](#command-notes) below carry the behavior contracts a one-liner can't.
 
@@ -685,9 +673,7 @@ Every shard and `meta.json` is written by its kind's one marshaller, with a fixe
   verification.
 - **Released:** with GoReleaser, to the Homebrew tap and the nix flake — see
   [Install](#install).
-- **Separate front-end:** [ridge](https://github.com/akira-toriyama/ridge) (a TUI) drives furrow through
-  its CLI/JSON contract
-  ([non-goals](docs/non-goals.md#any-ui-is-a-separate-front-end-not-part-of-this-repo)).
+- **No UI:** [non-goals](docs/non-goals.md#no-ui-in-the-furrow-binary).
 
 Design notes: [`docs/architecture.md`](docs/architecture.md),
 [`docs/glossary.md`](docs/glossary.md),
