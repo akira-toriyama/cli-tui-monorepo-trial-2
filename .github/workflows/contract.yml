@@ -31,6 +31,9 @@ jobs:
           cache-dependency-path: apps/*/go.sum
       - name: build furrow from this commit
         working-directory: apps/cli
+        env:
+          # setup-go pins GOTOOLCHAIN=local, at the version apps/tui asks for.
+          GOTOOLCHAIN: auto
         run: |
           go build -o "$RUNNER_TEMP/bin/furrow" ./cmd/furrow
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
