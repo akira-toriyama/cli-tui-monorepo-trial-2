@@ -21,7 +21,7 @@ runs:
       with:
         go-version: stable
         cache: false
-    - uses: anchore/sbom-action/download-syft@aa80c8c5bd439a416a62804f2151ab38c671a638 # v0.24.1
+    - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
     # GoReleaser (free) refuses a prefixed tag, so it is told the bare version
     # on a tag that exists in this checkout only. -f: furrow's own bare tags
     # (v0.1.0 …) are in this repository, and a new line starts at the same numbers.
