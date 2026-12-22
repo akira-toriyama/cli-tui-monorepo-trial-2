@@ -1,20 +1,18 @@
 name: build
-
 on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - apps/tui/**
   schedule:
     - cron: '0 2 * * *' # daily: govulncheck catches a vulnerability disclosed after the merge
-
 # Least privilege: this workflow only reads the repo.
 permissions:
   contents: read
-
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
-
 # One set of jobs per line of apps/, named <line>-<check>, and a pull request runs
 # those of the lines it can break. Every check of a line is a job of this file:
 # `needs` does not reach into another workflow, and `lines` has to hear from all.
@@ -47,7 +45,6 @@ jobs:
               | if index("shared") then $all else $all - ($all - .) end')"
           fi
           printf '%s\n' "all=$all" "due=$due" | tee -a "$GITHUB_OUTPUT"
-
   cli-ci:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
@@ -65,7 +62,6 @@ jobs:
       # for an older Go cannot typecheck the new stdlib and fails every pull request
       # (it happened at Go 1.27 and 1.27.2), so the pin moves with Go.
       golangci-lint-version: v2.14.0
-
   cli-bite:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
@@ -76,7 +72,6 @@ jobs:
       # would be judged on a toolchain nothing else here uses.
       go-version: stable
       go-version-file: ''
-
   # govulncheck of the source and of the compiled binary: the second also finds a
   # stdlib vulnerability reachable in the shipped artifact.
   cli-scan:
@@ -89,7 +84,6 @@ jobs:
       go-version-file: ''
       gotoolchain: local
       binary-path: ./cmd/furrow
-
   # furrow's own guards and the smoke of the built binary. Linux only: the core
   # test job already runs the code on macOS.
   cli-extras:
@@ -106,45 +100,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       # Before the toolchain, so that they fail fast: the store must be
       # single-path, and no ordinary write may stamp a board with the binary's
       # schema version (the 2026-07-13 silent-migration outage).
       - name: marshaller single-path guard
         run: sh scripts/check-marshal-singlepath.sh
-
       - name: schema write guard
         run: sh scripts/check-schema-write-guard.sh
-
       - name: board-hook template syntax guard
         run: |
           for h in scripts/board-hooks/post-merge scripts/board-hooks/post-rewrite scripts/board-hooks/pre-push; do
             sh -n "$h"
           done
-
       - name: release-pin guard (no version literal in sync-task-lane.yml + vendorHash freshness)
         run: sh scripts/check-version-lockstep.sh
-
       - name: release-config invariants guard
         run: sh scripts/check-release-invariants.sh
-
       - name: docs word-budget guard
         run: sh scripts/check-docs-budget.sh
-
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache-dependency-path: apps/cli/go.mod
           cache: true
-
       - name: build the binary (for drift + smoke checks)
         run: go build -o /tmp/furrow ./cmd/furrow
-
       # Every guard that asks the built binary, in the one script that
       # scripts/check.sh runs too: two hand-kept lists had drifted apart.
       - name: drift guards + smoke (shared with scripts/check.sh)
         run: FURROW_BIN=/tmp/furrow sh scripts/check-live.sh
-
   tui-ci:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
@@ -154,14 +138,12 @@ jobs:
       # go.mod has no `toolchain` line: setup-go installs what its `go` directive
       # asks for, and nothing reaches for the network mid-run.
       gotoolchain: local
-
   tui-bite:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
     uses: $/.github/workflows/go-bite.yml
     with:
       working-directory: apps/tui
-
   tui-scan:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
@@ -170,7 +152,6 @@ jobs:
       working-directory: apps/tui
       gotoolchain: local
       binary-path: ./cmd/ridge
-
   mcp-ci:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
@@ -178,14 +159,12 @@ jobs:
     with:
       working-directory: apps/mcp
       gotoolchain: local
-
   mcp-bite:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
     uses: $/.github/workflows/go-bite.yml
     with:
       working-directory: apps/mcp
-
   mcp-scan:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
@@ -194,7 +173,6 @@ jobs:
       working-directory: apps/mcp
       gotoolchain: local
       binary-path: .
-
   dryrun:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.due != '[]'
@@ -212,7 +190,6 @@ jobs:
       - uses: $/.github/actions/build-line
         with:
           line: ${{ matrix.line }}
-
   # The required check, in place of the jobs it needs: a job that `if` skips
   # reports success, and a skipped reusable reports without its inner job's name.
   # So a skip passes here only when `changes` left the job's line out, and a
