@@ -12,7 +12,7 @@ const (
 	RevisitValueUnset  = "value-unset"  // Value estimate is unset
 	RevisitEffortUnset = "effort-unset" // Effort estimate is unset
 	RevisitStale       = "stale"        // not updated within the stale threshold
-	RevisitDepDone     = "dep-done"     // a dependency is already in the done lane
+	RevisitDepDone     = "dep_done"     // a dependency is already in the done lane
 	RevisitNoRepo      = "no-repo"      // repos is empty — the task is a draft awaiting a repo
 	// The EPIC signals are about an epic, not a task: they need the member
 	// index, so RevisitReasons (pure, per-task) does not compute them — the app
