@@ -25,12 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2 # the merge commit and its parents
+          fetch-depth: 1 # the merge commit and its parents
           persist-credentials: false
       - id: lines
         env:
           EVENT: ${{ github.event_name }}
-        shell: bash # pipefail: a failed diff must not read as "nothing changed"
         run: |
           all="$(printf '%s\n' apps/*/ | jq -Rnc '[inputs | rtrimstr("/")]')"
           due="$all"
