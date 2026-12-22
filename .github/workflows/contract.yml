@@ -29,6 +29,14 @@ jobs:
         with:
           go-version-file: apps/tui/go.mod
           cache-dependency-path: apps/*/go.sum
+      - name: apps/tui imports no package of another line
+        working-directory: apps/tui
+        run: |
+          deps="$(go list -deps -test ./...)"
+          if grep -E '/apps/(cli|mcp)(/|$)' <<<"$deps"; then
+            echo "::error::apps/tui reads apps/cli through its command line and its JSON only"
+            exit 1
+          fi
       - name: build furrow from this commit
         working-directory: apps/cli
         run: |
