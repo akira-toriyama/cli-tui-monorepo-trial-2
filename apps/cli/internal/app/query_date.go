@@ -97,8 +97,6 @@ func parseRelativeOffset(s string) (time.Duration, bool) {
 		unit = time.Hour
 	case 'd':
 		unit = 24 * time.Hour
-	case 'w':
-		unit = 7 * 24 * time.Hour
 	default:
 		return 0, false
 	}
