@@ -1,0 +1,22 @@
+name: probe-callee
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  inherits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "the callee runs in $PWD"
+  before-checkout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/cli
+    steps:
+      - run: echo "before checkout in $PWD"

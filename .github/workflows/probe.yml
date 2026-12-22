@@ -1,0 +1,35 @@
+name: probe
+on:
+  pull_request:
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: apps/cli
+jobs:
+  own:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "the caller runs in $PWD"
+  callee:
+    uses: $/.github/workflows/probe-callee.yml
+  hub-ci:
+    uses: akira-toriyama/.github/.github/workflows/go-ci.yml@v2
+    with: { gotoolchain: local }
+  copy-ci:
+    uses: $/.github/workflows/go-ci.yml
+    with: { gotoolchain: local }
+  hub-bite:
+    uses: akira-toriyama/.github/.github/workflows/go-bite.yml@v2
+  copy-bite:
+    uses: $/.github/workflows/go-bite.yml
+  hub-scan:
+    uses: akira-toriyama/.github/.github/workflows/go-vuln.yml@v2
+    with: { gotoolchain: local, binary-path: . }
+  copy-scan:
+    uses: $/.github/workflows/go-vuln.yml
+    with: { gotoolchain: local, binary-path: . }
