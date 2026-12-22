@@ -1,6 +1,6 @@
 module github.com/akira-toriyama/cli-tui-monorepo-trial-2/apps/cli/v12
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/pelletier/go-toml/v2 v2.4.3
