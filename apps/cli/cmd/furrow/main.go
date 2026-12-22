@@ -22,4 +22,5 @@ import (
 func main() {
 	os.Exit(cli.Execute())
 }
+
 // probe: cli only
