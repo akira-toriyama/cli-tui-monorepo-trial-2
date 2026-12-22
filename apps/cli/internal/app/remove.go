@@ -52,7 +52,7 @@ type DepEdge struct {
 // DepEdge's is: `body` is the word for the prose itself (--body, show's
 // `body`), so the id of the body that holds a link does not take it.
 type LinkRef struct {
-	From string `json:"from"`
+	From string `json:"body"`
 	To   string `json:"to"`
 }
 
