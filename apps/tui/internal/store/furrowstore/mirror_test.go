@@ -39,7 +39,7 @@ func TestContractParseDueAnswersAsFurrowDoes(t *testing.T) {
 			if set == string(raw) {
 				t.Fatalf("no [due] table in the shipped config to write %s under", zone)
 			}
-			if err := os.WriteFile(cfg, []byte(set), 0o600); err != nil {
+			if err := os.WriteFile(cfg, []byte(set), 0o600); err != nil { //nolint:gosec // the test's own tempdir
 				t.Fatal(err)
 			}
 			id := labAdd(t, dir, "締切の対象")
@@ -151,7 +151,7 @@ func TestContractTheBoardsVerdictsAreFurrows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(shard, []byte(strings.ReplaceAll(string(raw), blocker, "t-gone0")), 0o600); err != nil {
+	if err := os.WriteFile(shard, []byte(strings.ReplaceAll(string(raw), blocker, "t-gone0")), 0o600); err != nil { //nolint:gosec // the test's own tempdir
 		t.Fatal(err)
 	}
 	// Four on one priority: the tie falls to the id.

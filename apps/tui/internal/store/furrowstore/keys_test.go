@@ -112,7 +112,7 @@ func TestContractFurrowPrintsEveryKeyTheAdapterReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(odd, []byte(strings.Replace(string(raw), "{", "{\n  \"zz_unknown\": 1,", 1)), 0o600); err != nil {
+	if err := os.WriteFile(odd, []byte(strings.Replace(string(raw), "{", "{\n  \"zz_unknown\": 1,", 1)), 0o600); err != nil { //nolint:gosec // the test's own tempdir
 		t.Fatal(err)
 	}
 	archive := furrow("archive", "--all-repos", "--json")
