@@ -46,3 +46,45 @@ jobs:
         run: |
           go version -m "$(command -v furrow)" | grep "vcs.revision=$(git rev-parse HEAD)"
           go test -count=1 -v ./internal/store/furrowstore/ ./internal/cli/
+
+  # The oldest released furrow this TUI promises to work with. A floor that names
+  # a version not released yet is the pull request that changes both lines at
+  # once: the job above has tested it, and there is no release to test.
+  contract-floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/tui/go.mod
+          cache-dependency-path: apps/*/go.sum
+      - name: install the furrow of the floor
+        id: floor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          floor="$(cat apps/tui/furrow-floor)"
+          newest="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName \
+            -q '.[].tagName | select(startswith("apps/cli/v")) | ltrimstr("apps/cli/v")' | sort -V | tail -1)"
+          if [ "$floor" != "$newest" ] && [ "$(printf '%s\n' "$floor" "$newest" | sort -V | tail -1)" = "$floor" ]; then
+            echo "::notice::the floor $floor is not released yet (newest: $newest)"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/floor/bin"
+          cd "$RUNNER_TEMP/floor"
+          gh release download "apps/cli/v$floor" -R "$GITHUB_REPOSITORY" -p "furrow_${floor}_linux_amd64.tar.gz" -p checksums.txt
+          sha256sum --ignore-missing -c checksums.txt
+          tar -xzf "furrow_${floor}_linux_amd64.tar.gz" -C bin furrow
+          echo "$RUNNER_TEMP/floor/bin" >> "$GITHUB_PATH"
+          echo "released=true" >> "$GITHUB_OUTPUT"
+      - name: contract tests
+        if: steps.floor.outputs.released == 'true'
+        working-directory: apps/tui
+        env:
+          RIDGE_CONTRACT: required
+        run: |
+          furrow --version
+          go test -count=1 -v ./internal/store/furrowstore/ ./internal/cli/
