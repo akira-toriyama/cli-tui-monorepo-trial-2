@@ -1,29 +1,13 @@
-# ridge — repo conventions for Claude Code
+# CLAUDE.md — `apps/tui`（ridge）
 
-Terms are canonical in [glossary.md](glossary.md) (add or rename a term in the
-same PR as the code change). What this repository is: [README.md](README.md).
-
-## Where this repo stands (read first)
-
-- **ridge is a CLI/JSON client of furrow.** It does **not import** furrow's Go
-  packages. That is not taste but the arrangement written down in
-  [furrow's non-goals](https://github.com/akira-toriyama/furrow/blob/main/docs/non-goals.md);
-  the GUI sibling [vista](https://github.com/akira-toriyama/vista) follows the
-  same contract.
-- **Logic has one home: furrow.** When torn over "if I write this in ridge,
-  does vista need the same thing?", send a PR to furrow instead. The rule of
-  thumb is furrow board `t-ehk7`: "would the logic be duplicated if someone
-  built a TUI?". ridge is the second consumer that rule predicted, and
-  **keeping business logic out of the front-end** is the reason this repo
-  exists at all.
-- **Tasks live on the furrow board** in
-  [akira-toriyama/projects](https://github.com/akira-toriyama/projects).
-  GitHub issues are not used.
+どの線にも当てはまる規則（furrow との関係、task の場所、hook、commit、release）は
+[root の CLAUDE.md](../../CLAUDE.md) にある。Terms are canonical in
+[glossary.md](glossary.md) (add or rename a term in the same PR as the code
+change). What ridge is: [README.md](README.md).
 
 ## Go
 
-- Confirm `go build ./...` / `go test ./...` pass before finishing.
-  `GOTOOLCHAIN=local` (go.mod's version is canonical).
+- `GOTOOLCHAIN=local` (go.mod's version is canonical).
 - House style follows the go-dev skill (thin main + `internal/`, typed exit
   codes, stdlib-only tests). Layout: `cmd/ridge` (a three-line main) /
   `internal/cli` (flags, exit codes) / `internal/board` (pure core + the
@@ -134,9 +118,6 @@ Much changed from v1. Each of these was hit and confirmed:
   default set and let CI-only revive findings of the same class through twice
   (PR #8, #10). When the linter list changes, keep it byte-identical against
   the CI log.
-- **The pre-push hook enforces check.sh.** Once per clone:
-  `git config core.hooksPath util/scripts/hooks`, and the ssh keepalive its header
-  names (`git push --no-verify` only in an emergency).
 - **An implementation PR needs one review pass independent of the context that
   implemented it before merge** (a separate agent/session told explicitly to
   "refute"; verification and review sit on the Opus side). The implementer's
@@ -145,10 +126,3 @@ Much changed from v1. Each of these was hit and confirmed:
   Exceptions: docs-only changes that touch no logic, or a few-line mechanical
   fix.
 
-## Commits
-
-gitmoji-driven. Do not recite the format (sigil included) — open
-[docs/commit-convention.md](docs/commit-convention.md) → `glyph.toml`
-(the `[!]`-only format once copied into this document drifted).
-Subject and body in English. One change = one PR (squash); docs are updated in
-the same PR.

@@ -1,13 +1,10 @@
-# CLAUDE.md
+# CLAUDE.md — `apps/cli`（furrow）
 
-Guidance for working in this repository (and for furrow itself as a tool).
+Guidance for working on furrow (and for furrow itself as a tool). どの線にも
+当てはまる規則（task の場所、hook、commit、release）は
+[root の CLAUDE.md](../../CLAUDE.md) にある。
 
 ## For Claude Code — integration contract (read first)
-
-furrow's own tasks live on the **shared central board** (the private
-`akira-toriyama/projects` repo). This repo deliberately has **no local
-`.furrow/`**, so `furrow` commands run here resolve to that board via the
-user-level config.
 
 - Canonical commands: `furrow add|ls|show|next|brief|revisit|search|stats|board|boards|doctor|claim|release|edit|note|reconcile|attach|done|move|set|check|epic|sync|apply|archive|unarchive|rm|tidy|upgrade|lint|config|init|schema|version|vocab`.
   **`furrow brief [--json]`** is the session-start read (`next -r` →
@@ -22,8 +19,8 @@ user-level config.
   root help names (the flag day's order: `furrow upgrade --help`); each
   command's own contract is `furrow <cmd> --help`. This file holds only the
   rules for CHANGING furrow.
-- furrow is **non-interactive by default**; the front-end (ridge, a TUI) is
-  a separate repo driving its CLI/JSON contract.
+- furrow is **non-interactive by default**. TUI の ridge（[`apps/tui`](../tui)）は別の
+  binary で、furrow の CLI と JSON を通して動く。
 
 ## What this is
 
@@ -83,8 +80,8 @@ Ports (`Store`, `Clock`) are interfaces **defined in core**;
 `internal/store/fsstore` is the **only** package that loads the store or writes its files;
 `internal/store/memstore` is its in-memory twin for tests. `internal/cli` is the
 only presentation layer and mutates **only** through `internal/app.App` (the
-single mutation funnel); it never touches the store port directly. Any
-TUI/GUI front-end lives out-of-repo and drives the CLI, not these packages.
+single mutation funnel); it never touches the store port directly. front-end は
+これらの package を使わない（[root の CLAUDE.md](../../CLAUDE.md)）。
 Crossing a layer means a port is missing — add the interface, don't add the
 import.
 
@@ -165,14 +162,7 @@ That repo was named `furrow-test` until 2026-12-12.
 
 ## Conventions
 
-- Commits: gitmoji-driven — the grammar is `glyph.toml`'s `template` (its
-  sigil, not the gitmoji, drives release semver). Enable the hook once with
-  `git config core.hooksPath util/scripts/hooks`, and set the ssh keepalive its
-  `pre-push` names; `commit-msg` is glyph's generated script (regenerate, never hand-edit) — its comments say why
-  only a convention violation stops the commit: CI is the authority.
-  Spec: [CONTRIBUTING.md](https://github.com/akira-toriyama/.github/blob/main/CONTRIBUTING.md).
-- `go build ./...` and `go test ./...` must pass before finishing a turn.
-- English is the only committed language — **there is no `README.ja.md`;
+- Claude への指示を除いて、コミットする言語は英語だけ — **there is no `README.ja.md`;
   translations are not stored**. That is the fleet
   [doc-consistency policy](https://github.com/akira-toriyama/.github/blob/main/docs/doc-consistency-policy.md)
   (English-only, code-first, reduction-first — truth lives in the code/CLI and
@@ -192,7 +182,6 @@ That repo was named `furrow-test` until 2026-12-12.
 - README's command table is **generated** by `scripts/gen-command-table.sh`
   (its header has the recipe): edit `Short`/flags in `internal/cli`, rerun it,
   commit both — never hand-edit between the `commands:begin/end` markers.
-- **1 item = 1 PR** (squash); update docs in the same PR.
 
 ## References
 
