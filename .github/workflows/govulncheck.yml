@@ -1,0 +1,35 @@
+name: govulncheck
+
+# govulncheck of each line's source and of its compiled binary: the second also
+# finds a stdlib vulnerability reachable in the shipped artifact. The daily cron
+# catches one disclosed after the merge, with no change to the code.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 2 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: govulncheck-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli-scan:
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/cli
+      go-version: stable
+      go-version-file: ''
+      gotoolchain: local
+      binary-path: ./cmd/furrow
+
+  tui-scan:
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/tui
+      gotoolchain: local
+      binary-path: ./cmd/ridge
