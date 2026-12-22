@@ -42,3 +42,4 @@ for attempt in 1 2 3 4 5; do
 done
 echo "::error::could not push $cask after 5 attempts; re-run this job"
 exit 1
+# probe: shared
