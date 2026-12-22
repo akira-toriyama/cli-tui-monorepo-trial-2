@@ -72,7 +72,7 @@ type TidyUnknownKeys struct {
 // false is a board with nothing to tidy.
 type TidyReport struct {
 	Applied     bool              `json:"applied"`
-	Pending     bool              `json:"pending"`
+	Pending     bool              `json:"changed"`
 	DoneDeps    []TidyDoneDep     `json:"done_deps,omitempty"`
 	UnknownKeys []TidyUnknownKeys `json:"unknown_keys,omitempty"`
 }
