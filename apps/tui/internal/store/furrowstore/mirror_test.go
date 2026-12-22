@@ -1,8 +1,10 @@
 package furrowstore
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -291,6 +293,96 @@ func TestContractTheQuerySpellingIsFurrows(t *testing.T) {
 		}
 		if got, err := p.Query(q); err != nil || len(got) != 0 {
 			t.Errorf("%q lists %v (%v), want the AND of two terms: nothing", q, got, err)
+		}
+	}
+}
+
+// Every field of the two patches, set and then taken back: the flag for each
+// exists, and the board's own SetFields leaves the task furrow leaves. A field
+// a patch leaves out fails the test, so a new one cannot be forgotten.
+//
+// bite-exempt: execs a real furrow binary and always skips where furrow is not
+// on PATH — which is CI's bite job, so the gate can never judge it there
+func TestContractEveryPatchFieldReachesFurrow(t *testing.T) {
+	p, dir := newLabProvider(t)
+	id := labAdd(t, dir, "全部を書き換える一枚")
+	box := labEpic(t, dir, "箱", "lab/lab")
+	str := func(s string) *string { return &s }
+	num := func(n int) *int { return &n }
+	yes, no := true, false
+	covered := func(what string, patches ...any) {
+		t.Helper()
+		for i := range reflect.TypeOf(patches[0]).NumField() {
+			if !slices.ContainsFunc(patches, func(p any) bool { return !reflect.ValueOf(p).Field(i).IsZero() }) {
+				t.Errorf("%s: no patch writes %s", what, reflect.TypeOf(patches[0]).Field(i).Name)
+			}
+		}
+	}
+
+	fields := []board.FieldPatch{
+		{
+			Title: str("-新しい題"), Value: num(4), Effort: num(2), Epic: str(box), Due: str("2199-01-02"), Repeat: str("FREQ=WEEKLY"),
+			AddLabels: []string{"l"}, AddRepos: []string{"lab/other"}, AddRefs: []string{"a.go:1,2"},
+		},
+		{
+			Value: num(0), Effort: num(0), Epic: str(""), Due: str(""), Repeat: str(""),
+			RmLabels: []string{"l"}, RmRepos: []string{"lab/other"}, RmRefs: []string{"a.go:1,2"},
+		},
+	}
+	covered("FieldPatch", fields[0], fields[1])
+	for i, patch := range fields {
+		if err := p.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		b := p.Board()
+		if err := b.SetFields(id, patch); err != nil {
+			t.Fatal(err)
+		}
+		want := *b.Task(id)
+		if err := p.PersistFields(id, patch); err != nil {
+			t.Fatalf("patch %d: %v", i, err)
+		}
+		if err := p.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		got := *p.Board().Task(id)
+		// furrow retitles the body's heading too; the board shows it on reload.
+		got.Body, got.Updated = want.Body, want.Updated
+		for j := range reflect.TypeOf(got).NumField() {
+			f := reflect.TypeOf(got).Field(j)
+			x, y := reflect.ValueOf(got).Field(j), reflect.ValueOf(want).Field(j)
+			empty := f.Type.Kind() == reflect.Slice && x.Len() == 0 && y.Len() == 0
+			if !empty && !reflect.DeepEqual(x.Interface(), y.Interface()) {
+				t.Errorf("patch %d: %s: furrow wrote %v, the board shows %v", i, f.Name, x, y)
+			}
+		}
+	}
+
+	epics := []board.EpicPatch{
+		{
+			Title: str("新しい箱"), Goal: str("目標"), Standing: &yes, Pinned: &yes,
+			AddLabels: []string{"l"}, AddRepos: []string{"lab/other"}, SetMeta: map[string]string{"k": "v=1"},
+		},
+		{
+			Goal: str(""), Standing: &no, Pinned: &no,
+			RmLabels: []string{"l"}, RmRepos: []string{"lab/other"}, RmMeta: []string{"k"},
+		},
+	}
+	covered("EpicPatch", epics[0], epics[1])
+	for i, want := range []board.EpicInfo{
+		{Title: "新しい箱", Goal: "目標", Standing: true, Pinned: true, Labels: []string{"l"}, Repos: []string{"lab/lab", "lab/other"}, Meta: map[string]string{"k": "v=1"}},
+		{Title: "新しい箱", Repos: []string{"lab/lab"}},
+	} {
+		if err := p.EpicSet(box, epics[i]); err != nil {
+			t.Fatalf("epic patch %d: %v", i, err)
+		}
+		if err := p.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		e := p.Board().Epic(box)
+		if e.Title != want.Title || e.Goal != want.Goal || e.Standing != want.Standing || e.Pinned != want.Pinned ||
+			!slices.Equal(e.Labels, want.Labels) || !slices.Equal(e.Repos, want.Repos) || !maps.Equal(e.Meta, want.Meta) {
+			t.Errorf("epic patch %d: furrow serves %+v, want %+v", i, *e, want)
 		}
 	}
 }
