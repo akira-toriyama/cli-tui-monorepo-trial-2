@@ -24,7 +24,7 @@ type epicView struct {
 	// OpenDeps are the deps still open (the unsatisfied "open after" edges) —
 	// derived, so it sits beside the stored deps set rather than replacing it.
 	// omitempty: an epic with no waits keeps the pre-v7 row shape.
-	OpenDeps []string `json:"open_deps,omitempty"`
+	OpenDeps []string `json:"-"`
 	// Waiting is the epic's "parked until" state — every non-terminal member
 	// done, a parked member's due still ahead — as `{until, task}`; omitted
 	// otherwise. The human rows print it as `⏳ waiting until <due> (<task>)`.
