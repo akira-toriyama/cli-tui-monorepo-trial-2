@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 2 * * *' # daily: govulncheck catches a vulnerability disclosed after the merge
 
 # Least privilege: this workflow only reads the repo.
 permissions:
@@ -13,10 +15,42 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-# One set of jobs per line of apps/. The caller job's name starts with the line,
-# so two lines never report a check under one name.
+# One set of jobs per line of apps/, named <line>-<check>, and a pull request runs
+# those of the lines it can break. Every check of a line is a job of this file:
+# `needs` does not reach into another workflow, and `lines` has to hear from all.
 jobs:
+  # A push and the daily run take every line; only a pull request is narrowed.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      all: ${{ steps.lines.outputs.all }}
+      due: ${{ steps.lines.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the merge commit and its parents
+          persist-credentials: false
+      - id: lines
+        env:
+          EVENT: ${{ github.event_name }}
+        shell: bash # pipefail: a failed diff must not read as "nothing changed"
+        run: |
+          all="$(printf '%s\n' apps/*/ | jq -Rnc '[inputs | rtrimstr("/")]')"
+          due="$all"
+          if [ "$EVENT" = pull_request ]; then
+            # A file outside apps/<line>/ can break any line, except the prose
+            # and its linter's config: no line reads those.
+            due="$(git diff --name-only --no-renames HEAD^1 HEAD | jq -Rnc --argjson all "$all" '
+              [inputs | select(test("^(README\\.md|LICENSE|docs/.*|\\.vale\\.ini|\\.github/vale/.*)$") | not)
+                | capture("^(?<line>apps/[^/]+)/").line // "shared"]
+              | if index("shared") then $all else $all - ($all - .) end')"
+          fi
+          printf '%s\n' "all=$all" "due=$due" | tee -a "$GITHUB_OUTPUT"
+
   cli-ci:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
     uses: $/.github/workflows/go-ci.yml
     with:
       working-directory: apps/cli
@@ -33,6 +67,8 @@ jobs:
       golangci-lint-version: v2.14.0
 
   cli-bite:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
     uses: $/.github/workflows/go-bite.yml
     with:
       working-directory: apps/cli
@@ -41,9 +77,24 @@ jobs:
       go-version: stable
       go-version-file: ''
 
+  # govulncheck of the source and of the compiled binary: the second also finds a
+  # stdlib vulnerability reachable in the shipped artifact.
+  cli-scan:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/cli
+      go-version: stable
+      go-version-file: ''
+      gotoolchain: local
+      binary-path: ./cmd/furrow
+
   # furrow's own guards and the smoke of the built binary. Linux only: the core
   # test job already runs the code on macOS.
   cli-extras:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/cli')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -95,6 +146,8 @@ jobs:
         run: FURROW_BIN=/tmp/furrow sh scripts/check-live.sh
 
   tui-ci:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
     uses: $/.github/workflows/go-ci.yml
     with:
       working-directory: apps/tui
@@ -103,6 +156,89 @@ jobs:
       gotoolchain: local
 
   tui-bite:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
     uses: $/.github/workflows/go-bite.yml
     with:
       working-directory: apps/tui
+
+  tui-scan:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/tui')
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/tui
+      gotoolchain: local
+      binary-path: ./cmd/ridge
+
+  mcp-ci:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
+    uses: $/.github/workflows/go-ci.yml
+    with:
+      working-directory: apps/mcp
+      gotoolchain: local
+
+  mcp-bite:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
+    uses: $/.github/workflows/go-bite.yml
+    with:
+      working-directory: apps/mcp
+
+  mcp-scan:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.due), 'apps/mcp')
+    uses: $/.github/workflows/go-vuln.yml
+    with:
+      working-directory: apps/mcp
+      gotoolchain: local
+      binary-path: .
+
+  dryrun:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.due != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(needs.changes.outputs.due) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.github/actions/build-line
+        with:
+          line: ${{ matrix.line }}
+
+  # The required check, in place of the jobs it needs: a job that `if` skips
+  # reports success, and a skipped reusable reports without its inner job's name.
+  # So a skip passes here only when `changes` left the job's line out, and a
+  # directory of apps/ with no job of its own fails. No other workflow may report
+  # a check of this name: until this job starts, that one would pass for it.
+  lines:
+    needs: [changes, cli-ci, cli-bite, cli-extras, cli-scan, tui-ci, tui-bite, tui-scan, mcp-ci, mcp-bite, mcp-scan, dryrun]
+    # Without always(), a job that fails skips `lines`, and the merge goes through.
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r '"due: \(.changes.outputs.due)", (to_entries[] | "\(.key): \(.value.result)")' <<<"$NEEDS"
+          bad="$(jq -r '
+            . as $needs
+            | "::error::" + if .changes.result != "success" then "changes: \(.changes.result)" else
+                (.changes.outputs | map_values(fromjson)) as {$all, $due}
+                | ($all[] | ltrimstr("apps/") | select($needs[. + "-ci"] | not)
+                    | "apps/\(.) has no \(.)-ci among the jobs that `lines` needs"),
+                  ($needs | del(.changes) | to_entries[]
+                    | ("apps/" + (.key | sub("-[^-]*$"; ""))) as $line
+                    | (if $line | IN($all[]) then $line | IN($due[]) else $due != [] end) as $wanted
+                    | select(.value.result != "success" and ($wanted or .value.result != "skipped"))
+                    | "\(.key): \(.value.result)")
+              end' <<<"$NEEDS")"
+          [ -z "$bad" ] || { printf '%s\n' "$bad"; exit 1; }
