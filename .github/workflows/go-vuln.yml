@@ -34,6 +34,10 @@ name: go-vuln
 on:
   workflow_call:
     inputs:
+      working-directory:
+        description: "The Go module's directory, from the repository root."
+        type: string
+        default: '.'
       go-version:
         description: "setup-go go-version (e.g. 'stable'). Empty defers to go-version-file."
         type: string
@@ -58,10 +62,15 @@ jobs:
   govulncheck:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Reaches `run` steps only; each `uses:` step names the directory itself.
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     steps:
       - if: inputs.gotoolchain != ''
         env:
           GOTOOLCHAIN_INPUT: ${{ inputs.gotoolchain }}
+        working-directory: . # before checkout, the module's directory is not there yet
         run: echo "GOTOOLCHAIN=$GOTOOLCHAIN_INPUT" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -74,7 +83,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
-          go-version-file: ${{ inputs.go-version-file }}
+          go-version-file: ${{ inputs.go-version-file && format('{0}/{1}', inputs.working-directory, inputs.go-version-file) || '' }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.mod
           cache: true
 
       - name: govulncheck (source + shipped binary)

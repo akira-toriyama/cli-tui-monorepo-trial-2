@@ -27,6 +27,10 @@ name: go-bite
 on:
   workflow_call:
     inputs:
+      working-directory:
+        description: "The Go module's directory, from the repository root. Changes outside it are not judged."
+        type: string
+        default: '.'
       runner:
         description: 'Runner label for the gate.'
         type: string
@@ -67,7 +71,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
-          go-version-file: ${{ inputs.go-version-file }}
+          go-version-file: ${{ inputs.go-version-file && format('{0}/{1}', inputs.working-directory, inputs.go-version-file) || '' }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.mod
           cache: true
 
       # The gate's own composite lives in the hub, not in the caller. `$/<path>`
@@ -90,3 +95,4 @@ jobs:
           # request's.
           head-sha: ${{ github.sha }}
           test-args: ${{ inputs.test-args }}
+          working-directory: ${{ inputs.working-directory }}

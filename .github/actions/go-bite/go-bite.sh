@@ -54,6 +54,10 @@
 #   HEAD_SHA   required — the merge commit (github.sha), so the pre-change tree is
 #              the base branch as it is now rather than the fork point
 #   TEST_ARGS  optional — flags for `go test` (default `-race -count=1 -timeout=3m`)
+#   WORKING_DIRECTORY  optional — judge the changes and the commits under this
+#              directory only (default `.`, the whole repository). Where a repository
+#              holds several modules, a biting test in one would otherwise carry a
+#              vacuous test in another.
 #
 # Deliberately accepted limitations:
 #   - Coverage is not judged. A fix with no test at all stands the gate down: the
@@ -107,6 +111,15 @@ for sha in "$BASE_SHA" "$HEAD_SHA"; do
     || die "commit $sha is not in this checkout — the job needs actions/checkout with fetch-depth: 0"
 done
 
+scope=() # expanded as ${scope[@]+…}: bash 3.2 calls an empty array unbound
+if [ "${WORKING_DIRECTORY:-.}" != . ]; then
+  # A pathspec that matches nothing reads as "nothing changed", so a misspelled
+  # directory would stand this gate down on every pull request.
+  git cat-file -e "$HEAD_SHA:$WORKING_DIRECTORY" 2>/dev/null \
+    || die "WORKING_DIRECTORY $WORKING_DIRECTORY is not in $HEAD_SHA"
+  scope=(-- "$WORKING_DIRECTORY")
+fi
+
 # With HEAD_SHA the merge commit, this resolves to BASE_SHA itself: the pre-change
 # tree is the base branch AS IT IS NOW. Judging against the fork point instead would
 # credit a test that pins behaviour the base branch already ships.
@@ -143,7 +156,7 @@ stand_down() {
 # --no-renames turns a rename into delete+add, which is exactly what the overlay
 # wants (drop the old path, treat the new one as wholly new) and keeps name-status
 # to two fields.
-git -c core.quotePath=false diff --name-status --no-renames "$before" "$HEAD_SHA" \
+git -c core.quotePath=false diff --name-status --no-renames "$before" "$HEAD_SHA" ${scope[@]+"${scope[@]}"} \
   >"$work/status.tsv" || die "cannot diff $before..$HEAD_SHA"
 
 if cut -f2 "$work/status.tsv" | grep -q '^"'; then
@@ -154,6 +167,9 @@ fi
 # (HEAD_SHA = BASE_SHA, which a local run on a clean main produces). The next
 # stand-down would otherwise claim "only tests and fixtures changed" about nothing.
 if [ ! -s "$work/status.tsv" ]; then
+  if [ ${#scope[@]} -gt 0 ] && ! git diff --quiet "$before" "$HEAD_SHA"; then
+    stand_down "nothing to judge: this pull request changes nothing under $WORKING_DIRECTORY"
+  fi
   stand_down "nothing to judge: $(git rev-parse --short "$HEAD_SHA") is already the merge base $short — the range is empty"
 fi
 
@@ -229,7 +245,7 @@ fi
 # real trailer so a line in the middle of a paragraph cannot waive anything.
 waiver=""
 waived=0
-commits="$(git rev-list --no-merges "$before..$HEAD_SHA")"
+commits="$(git rev-list --no-merges "$before..$HEAD_SHA" ${scope[@]+"${scope[@]}"})"
 if [ -n "$commits" ]; then
   waived=1
   for commit in $commits; do

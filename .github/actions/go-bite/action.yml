@@ -14,6 +14,10 @@ inputs:
     description: 'Flags handed to `go test` on the pre-change tree.'
     required: false
     default: '-race -count=1 -timeout=3m'
+  working-directory:
+    description: 'Judge the changes under this directory only. The default is the whole repository.'
+    required: false
+    default: '.'
 
 runs:
   using: composite
@@ -26,4 +30,5 @@ runs:
         BASE_SHA: ${{ inputs.base-sha }}
         HEAD_SHA: ${{ inputs.head-sha }}
         TEST_ARGS: ${{ inputs.test-args }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
       run: ${{ github.action_path }}/go-bite.sh

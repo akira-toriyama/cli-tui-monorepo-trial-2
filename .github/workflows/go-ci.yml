@@ -39,6 +39,10 @@ name: go-ci
 on:
   workflow_call:
     inputs:
+      working-directory:
+        description: "The Go module's directory, from the repository root."
+        type: string
+        default: '.'
       runners:
         description: 'JSON array of runner labels for the test matrix.'
         type: string
@@ -77,6 +81,10 @@ jobs:
         os: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # Reaches `run` steps only; each `uses:` step names the directory itself.
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     # The fleet lint FLOOR (t-5xyp, ratified 2026-07-26): linters that run in every
     # caller whether or not its .golangci.yml lists them. One definition, read by
     # the lint step's `--enable` and by the floor check after it.
@@ -89,6 +97,7 @@ jobs:
       - if: inputs.gotoolchain != ''
         env:
           GOTOOLCHAIN_INPUT: ${{ inputs.gotoolchain }}
+        working-directory: . # before checkout, the module's directory is not there yet
         run: echo "GOTOOLCHAIN=$GOTOOLCHAIN_INPUT" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -101,7 +110,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
-          go-version-file: ${{ inputs.go-version-file }}
+          go-version-file: ${{ inputs.go-version-file && format('{0}/{1}', inputs.working-directory, inputs.go-version-file) || '' }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.mod
           cache: true
 
       # OS-independent, so one leg is enough.
@@ -165,6 +175,8 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ inputs.golangci-lint-version }}
+          # Empty for the root: any value, `.` too, turns on --path-mode=abs.
+          working-directory: ${{ inputs.working-directory != '.' && inputs.working-directory || '' }}
           args: --enable=${{ env.LINT_FLOOR }}
 
       # The action leaves the binary it installed on PATH (its `install-only` mode
