@@ -17,7 +17,7 @@ package app
 type EpicOpenMember struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	Lane  string `json:"lane"`
+	Lane  string `json:"status"`
 	// Repeat carries no omitempty on purpose: "" is the ANSWER "this member does
 	// not recur", and a consumer must read it rather than infer it from a key
 	// that is not there.
