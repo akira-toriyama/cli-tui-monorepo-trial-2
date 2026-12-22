@@ -45,7 +45,7 @@ homebrew_casks:
     # (vX.Y.Z), and the release sits at apps/tui/vX.Y.Z.
     url:
       template: "https://github.com/akira-toriyama/cli-tui-monorepo-trial-2/releases/download/apps/tui/v{{ .Version }}/{{ .ArtifactName }}"
-    homepage: https://github.com/akira-toriyama/cli-tui-monorepo-trial-2
+    homepage: https://github.com/akira-toriyama/cli-tui-monorepo-trial-2/tree/main/apps/tui
     description: "Trial build of ridge (tui line) — not the real ridge"
     hooks:
       post:
