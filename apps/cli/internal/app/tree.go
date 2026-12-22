@@ -32,6 +32,8 @@ import (
 type Progress struct {
 	Done  int `json:"finished"`
 	Total int `json:"total"`
+	// Parked is a key this pull request adds and apps/tui reads.
+	Parked int `json:"parked"`
 }
 
 // TreeGroup is one epic with its member tasks — the unit `ls --tree` prints.

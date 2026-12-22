@@ -314,6 +314,7 @@ type epicJSON struct {
 	Progress struct {
 		Finished int `json:"finished"`
 		Total    int `json:"total"`
+		Parked   int `json:"parked"`
 	} `json:"progress"`
 	Stuck bool `json:"stuck"`
 	// waiting is furrow-derived like stuck (furrow #321, in the v6.0.0 pin):
