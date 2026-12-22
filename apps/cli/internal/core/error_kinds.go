@@ -55,7 +55,7 @@ const (
 	KindSchemaUpgradeRequired = "schema-upgrade-required" // the board is behind this binary — run `furrow upgrade` (exit 2)
 	KindStaleRead             = "stale-read"              // `edit --expect-updated`: the task's or epic's `updated` is not the stamp the caller read; nothing was written — read it again and redo the edit; details carries {expected, actual} (exit 2)
 	KindSyncBusy              = "sync-busy"               // a concurrent writer's rebase is still in flight — retryable
-	KindSyncConflict          = "sync-conflict"           // the pull rebase hit real conflicts; details.paths names them
+	KindSyncConflict          = "conflict"                // the pull rebase hit real conflicts; details.paths names them
 	KindSyncDetachedHead      = "sync-detached-head"      // HEAD is not on a branch: a sync commit would be orphaned; check one out
 	KindSyncInterrupted       = "sync-interrupted"        // a signal cancelled the in-flight git — retryable
 	KindSyncLockStale         = "sync-lock-stale"         // a git lock/fetch race outlived the retry budget; remove the stale .git/*.lock
