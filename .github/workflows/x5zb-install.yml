@@ -1,0 +1,85 @@
+name: x5zb-install
+
+# Trial only, never merged: this repository plays the caller, and the other
+# trial repository plays furrow after the migration.
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pin:
+    uses: akira-toriyama/cli-tui-monorepo-trial-3/.github/workflows/sync-task-lane.yml@apps/cli/v12.0.0
+    with:
+      tracker-repo: cli-tui-monorepo-trial-3
+      tracker-ref: board
+    secrets:
+      PROJECTS_WRITE_PAT: ${{ github.token }}
+
+  other-line:
+    uses: akira-toriyama/cli-tui-monorepo-trial-3/.github/workflows/sync-task-lane.yml@apps/tui/v0.1.0
+    with:
+      tracker-repo: cli-tui-monorepo-trial-3
+      tracker-ref: board
+    secrets:
+      PROJECTS_WRITE_PAT: ${{ github.token }}
+
+  no-such-version:
+    uses: akira-toriyama/cli-tui-monorepo-trial-3/.github/workflows/sync-task-lane.yml@apps/cli/v12.0.0
+    with:
+      tracker-repo: cli-tui-monorepo-trial-3
+      tracker-ref: board
+      furrow-version: apps/cli/v12.0.99
+    secrets:
+      PROJECTS_WRITE_PAT: ${{ github.token }}
+
+  # The real step of each file, with the three lines the migration changes.
+  projects:
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [board-lint, pat-expiry-reminder, upstream-watch]
+        changed: [true, false]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: akira-toriyama/projects
+          sparse-checkout: .github/workflows
+          persist-credentials: false
+      - env:
+          FILE: ${{ matrix.file }}
+          CHANGED: ${{ matrix.changed }}
+          GH_TOKEN: ${{ github.token }}
+          T: akira-toriyama/cli-tui-monorepo-trial-3
+        run: |
+          set -euo pipefail
+          yq -r '.jobs[].steps[] | select(.name // "" | test("^Install furrow")) | .run' ".github/workflows/$FILE.yml" > step.sh
+          export FURROW_RELEASE="$T@apps/cli/v12.0.0"
+          # In the migration the repository keeps its name; here it has another.
+          sed -i "s#--repo akira-toriyama/furrow#--repo $T#; s#akira-toriyama/furrow/.github#$T/.github#" step.sh
+          if [ "$CHANGED" = true ]; then
+            sed -i 's|furrow_${VER#v}_|furrow_${VER##*/v}_|; s#workflows/release.yml#workflows/publish.yml#' step.sh
+          fi
+          grep -nE 'file=|signer-workflow' step.sh
+          bash step.sh
+
+  brew-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: |
+          set -euo pipefail
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew update --quiet
+          brew tap akira-toriyama/cli-tui-monorepo-trial-3
+          brew trust akira-toriyama/cli-tui-monorepo-trial-3 2>/dev/null || true
+          brew install --cask akira-toriyama/cli-tui-monorepo-trial-3/furrow akira-toriyama/cli-tui-monorepo-trial-3/ridge
+          furrow --version
+          ridge -version
+          brew audit --cask akira-toriyama/cli-tui-monorepo-trial-3/furrow || echo "audit: $?"
