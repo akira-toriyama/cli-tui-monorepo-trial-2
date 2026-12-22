@@ -1,0 +1,1076 @@
+diff --git a/.github/workflows/fleet-sync-pat-expiry-reminder.yml b/.github/workflows/fleet-sync-pat-expiry-reminder.yml
+index b7f17ba..82e3fbf 100644
+--- a/.github/workflows/fleet-sync-pat-expiry-reminder.yml
++++ b/.github/workflows/fleet-sync-pat-expiry-reminder.yml
+@@ -130,9 +130,9 @@ jobs:
+           FURROW_SHA256: 3ff07700aa7cf8ae206f0a807d4a3c4c646d398e59ef6a6b1c6bf21a00df560c
+         run: |
+           set -euo pipefail
+-          ver="${FURROW_RELEASE#*@}"
++          tag="${FURROW_RELEASE#*@}"; ver="${tag##*/}"
+           curl -fsSL --retry 3 -o /tmp/furrow.tgz \
+-            "https://github.com/${FURROW_RELEASE%@*}/releases/download/${ver}/furrow_${ver#v}_linux_amd64.tar.gz"
++            "https://github.com/${FURROW_RELEASE%@*}/releases/download/${tag}/furrow_${ver#v}_linux_amd64.tar.gz"
+           echo "${FURROW_SHA256}  /tmp/furrow.tgz" | sha256sum -c -
+           tar -C /tmp -xzf /tmp/furrow.tgz furrow
+           sudo install -m 0755 /tmp/furrow /usr/local/bin/furrow
+diff --git a/.github/workflows/fleet-sync.yml b/.github/workflows/fleet-sync.yml
+index e161401..775eb80 100644
+--- a/.github/workflows/fleet-sync.yml
++++ b/.github/workflows/fleet-sync.yml
+@@ -159,6 +159,11 @@ jobs:
+           # a fleet-sync/ branch, which the gate passes unread.
+           MANIFEST="fleet/task-lane.yml:.github/workflows/task-lane.yml fleet/commit-lint.yml:.github/workflows/commit-lint.yml fleet/taplo.yml:.github/workflows/taplo.yml fleet/zizmor.yml:.github/workflows/zizmor.yml fleet/zizmor-config.yml:.github/zizmor.yml fleet/actionlint.yml:.github/workflows/actionlint.yml fleet/version-preview.yml:.github/workflows/version-preview.yml fleet/commit-convention.md:docs/commit-convention.md fleet/repo-policy.yml:.github/workflows/repo-policy.yml fleet/repin-vendorhash.sh:scripts/repin-vendorhash.sh:flake.nix+go.sum fleet/swift-latest.yml:.github/workflows/swift-latest.yml:Package.swift fleet/stop.sh:stop.sh:app.vars fleet/vale.yml:.github/workflows/vale.yml fleet/vale.ini:.vale.ini fleet/vale-spelling.yml:.github/vale/Fleet/Spelling.yml fleet/vale-sentence-length.yml:.github/vale/Fleet/SentenceLength.yml fleet/vale-accept.txt:.github/vale/config/vocabularies/Repo/fleet/accept.txt fleet/review-gate.yml:.github/workflows/review-gate.yml"
+ 
++          # LINE_MANIFEST: the same, for a repo that ships several lines from
++          # apps/<line>/. dest and probes are relative to the line, and
++          # scripts/fleet-lines.sh expands an entry once per line that has them.
++          LINE_MANIFEST="fleet/repin-vendorhash.sh:scripts/repin-vendorhash.sh:flake.nix+go.sum"
++
+           # PRUNE: paths to DELETE from every target repo if present — how a canonical
+           # is retired. Renaming one (fleet/x.yml -> fleet/y.yml) otherwise leaves the
+           # old copy behind in ~30 repos, still running, and there is no per-repo hand
+@@ -307,9 +312,27 @@ jobs:
+             # Assembled under a per-repo NAME so the read-back step can verify
+             # dependabot.yml against the exact bytes this run intended for
+             # this repo — reassembling there would duplicate the probe logic.
++            # The Contents API returns no file mode, so the default branch's
++            # tree is read once per repo and every up-to-date verdict below asks
++            # it (scripts/fleet-file-mode.sh) whether the copy holds the
++            # canonical's mode as well as its bytes. An unreadable tree leaves
++            # an empty file, which the helper refuses rather than trusts.
++            held_tree="$RUNNER_TEMP/held-tree.json"
++            gh api "repos/$full/git/trees/HEAD?recursive=1" > "$held_tree" 2>/dev/null || : > "$held_tree"
+             dep_src="$RUNNER_TEMP/assembled/$repo.yml"
+-            cp fleet/dependabot.yml "$dep_src"
+             dep_ok=true
++            # The base, the lines under apps/ and their files (the read-back
++            # needs those too). A tree that cannot be read withholds
++            # dependabot.yml, like a failed probe below.
++            line_pairs=""
++            if ! bash scripts/fleet-lines.sh actions fleet/dependabot.yml < "$held_tree" > "$dep_src" \
++               || ! bash scripts/fleet-lines.sh dependabot fleet/dependabot.d/gomod.yml < "$held_tree" >> "$dep_src" \
++               || ! line_pairs="$(bash scripts/fleet-lines.sh pairs "$LINE_MANIFEST" < "$held_tree")"; then
++              echo "::warning::fleet: cannot read the lines of $full (skipping dependabot.yml and the line files for this repo this run)"
++              dep_ok=false
++              failed=$((failed + 1))
++            fi
++            printf '%s\n' "$line_pairs" > "$RUNNER_TEMP/assembled/$repo.pairs"
+             for probe in go.mod:gomod Package.swift:swift package.json:npm; do
+               manifest="${probe%%:*}"; eco="${probe##*:}"
+               probe_err="$RUNNER_TEMP/dep-probe.err"
+@@ -340,16 +363,8 @@ jobs:
+             #    stacking at its source; the [bot] author moves with the commit
+             #    (it is what keeps these out of glyph's lint and release folds,
+             #    t-kbqx — asserted by the bundle script's table test).
+-            # The Contents API returns no file mode, so the default branch's
+-            # tree is read once per repo and every up-to-date verdict below asks
+-            # it (scripts/fleet-file-mode.sh) whether the copy holds the
+-            # canonical's mode as well as its bytes. An unreadable tree leaves
+-            # an empty file, which the helper refuses rather than trusts.
+-            held_tree="$RUNNER_TEMP/held-tree.json"
+-            gh api "repos/$full/git/trees/HEAD?recursive=1" > "$held_tree" 2>/dev/null || : > "$held_tree"
+-
+             changed_pairs=()
+-            for pair in $MANIFEST $dep_pair; do
++            for pair in $MANIFEST $line_pairs $dep_pair; do
+               IFS=: read -r src dest probe <<<"$pair"
+               if bash scripts/fleet-held.sh "$HOLD" "$repo" "$src"; then
+                 echo "hold: $full $dest"; continue
+@@ -586,7 +601,8 @@ jobs:
+             #    mere existence: a secret goes to a repo iff one of the fleet's
+             #    release-channel files — release.yml (Go GoReleaser flavor),
+             #    update-tap.yml (Swift flavor), goreleaser.yml (glyph, whose
+-            #    release.yml is the family reusable) — references that secret's
++            #    release.yml is the family reusable), publish.yml (a repo that
++            #    releases each line of apps/ by hand) — references that secret's
+             #    NAME on the default branch. Existence alone proved too broad on
+             #    the first dry-run (dotfiles/canon/glyph-livefire/swift-toml-edit
+             #    carry a cask-less release.yml). The gate kills the per-repo
+@@ -598,7 +614,7 @@ jobs:
+             #    (t-6bhz) can only be removed by hand.
+             tap_consumer=false
+             if [ -n "${TAP_KEY:-}" ]; then
+-              for wf in release.yml update-tap.yml goreleaser.yml; do
++              for wf in release.yml update-tap.yml goreleaser.yml publish.yml; do
+                 # Fetch and match SEPARATELY: a transient API failure must not
+                 # be misread as "not a consumer" — the second dry-run silently
+                 # skipped furrow exactly that way. 404 = file absent (normal);
+@@ -740,7 +756,7 @@ jobs:
+             held_tree="$RUNNER_TEMP/readback-tree.json"
+             gh api "repos/$full/git/trees/HEAD?recursive=1" > "$held_tree" 2>/dev/null || : > "$held_tree"
+ 
+-            for pair in $MANIFEST $dep_pair; do
++            for pair in $MANIFEST $(cat "$RUNNER_TEMP/assembled/$repo.pairs") $dep_pair; do
+               IFS=: read -r src dest probe <<<"$pair"
+               if bash scripts/fleet-held.sh "$HOLD" "$repo" "$src"; then
+                 record "$full" "$dest" "held"
+diff --git a/.github/workflows/furrow-pin-audit.yml b/.github/workflows/furrow-pin-audit.yml
+index cf58131..0b8541e 100644
+--- a/.github/workflows/furrow-pin-audit.yml
++++ b/.github/workflows/furrow-pin-audit.yml
+@@ -116,8 +116,13 @@ jobs:
+           # 2. The canonical must BE the current release. Deriving the expected
+           # value only from the canonical itself is how a fleet uniformly one
+           # release behind stayed all green (t-2268) — so ask upstream what the
+-          # latest release is and refuse to call a lagging fleet level.
+-          latest="$(gh release view -R "$OWNER/furrow" --json tagName --jq .tagName)" \
++          # latest release is and refuse to call a lagging fleet level. Not
++          # `gh release view`: a repo has one Latest, and another line of furrow
++          # may hold it. Read the newest CLI release instead — a bare `vX.Y.Z`
++          # from before the lines, or `apps/cli/vX.Y.Z` — by its version.
++          latest="$(gh release list -R "$OWNER/furrow" --exclude-drafts --exclude-pre-releases --limit 1000 \
++                    --json tagName --jq '.[].tagName' | grep -E '^(apps/cli/)?v[0-9]+\.[0-9]+\.[0-9]+$' \
++                    | awk -F/ '{ print $NF, $0 }' | sort -V | tail -n 1 | cut -d' ' -f2)" \
+             || { echo "::error::cannot read the latest furrow release — the canonical's currency has not been audited."; exit 1; }
+           if [ "$want" != "$latest" ]; then
+             echo "::error::fleet/task-lane.yml pins furrow $want but the latest furrow release is $latest — the fleet is uniformly enforcing an old release (this used to be all green; see t-2268). Start the rollout: bump fleet/task-lane.yml and the hub's own task-lane.yml together."
+@@ -134,7 +139,8 @@ jobs:
+           reminder=.github/workflows/fleet-sync-pat-expiry-reminder.yml
+           pinned_sha="$(sed -nE 's/^ *FURROW_SHA256: *([0-9a-f]{64}) *$/\1/p' "$reminder")"
+           [ -n "$pinned_sha" ] || { echo "::error::could not read FURROW_SHA256 from $reminder"; exit 1; }
+-          asset="furrow_${want#v}_linux_amd64.tar.gz"
++          version="${want##*/}"
++          asset="furrow_${version#v}_linux_amd64.tar.gz"
+           digest="$(gh api "repos/$OWNER/furrow/releases/tags/$want" \
+                     --jq ".assets[] | select(.name == \"$asset\") | .digest")" \
+             || { echo "::error::cannot read the $want release assets — the reminder's checksum has not been audited."; exit 1; }
+@@ -200,11 +206,16 @@ jobs:
+                 [ -n "$kind" ] || continue
+                 case "$kind" in
+                   uses|go-install|ref)
+-                    if [ "$ref" != "$want" ]; then
+-                      echo "::error::$full $path:$line pins furrow $ref ($kind) — canonical is $want"
++                    # `go install` names the line in the path, not in the version.
++                    expect="$want"; [ "$kind" != go-install ] || expect="$version"
++                    if [ "$ref" != "$expect" ]; then
++                      echo "::error::$full $path:$line pins furrow $ref ($kind) — canonical is $expect"
+                       drift=$((drift + 1))
+                     fi
+                     ;;
++                  other-line)
++                    echo "$full $path:$line names another line of furrow ($ref) — not audited: the canonical is the CLI's"
++                    ;;
+                   *-unpinned)
+                     # A branch, @latest, a SHA, a moving major or a prerelease.
+                     # Whatever it resolves to today it can resolve to something
+diff --git a/.github/workflows/self-test.yml b/.github/workflows/self-test.yml
+index 79592f4..9cdd124 100644
+--- a/.github/workflows/self-test.yml
++++ b/.github/workflows/self-test.yml
+@@ -555,6 +555,20 @@ jobs:
+       - name: Table-test fleet-file-mode
+         run: bash tests/fleet-file-mode.test.sh
+ 
++  # RUN what fleet-sync hands a repo that ships several lines from apps/ over a
++  # case table (the real .sh). A wrong answer erases the Go updates of such a
++  # repo with nothing red (cli-tui-monorepo-trial-2 c3a032f, 2026-12-22).
++  fleet-lines-test:
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    steps:
++      - uses: actions/checkout@v7
++        with:
++          # Runs a script with no fixtures beyond the repo; never pushes. t-2nh8
++          persist-credentials: false
++      - name: Table-test fleet-lines
++        run: bash tests/fleet-lines.test.sh
++
+   # RUN the HOLD matcher over a case table (the real .sh). fleet-sync's sync
+   # step and its read-back both ask it whether a canonical is held back from a
+   # repo, so a wrong answer either withholds a file or writes a lint into a
+@@ -801,6 +815,7 @@ jobs:
+           bash tests/fleet-automerge.test.sh
+           bash tests/repin-vendorhash.test.sh
+           bash tests/fleet-repin.test.sh
++          bash tests/fleet-lines.test.sh
+           # The pre-commit hook of the sprite repositories runs on the author's
+           # Mac under /bin/bash 3.2 and the BSD od, tr and head.
+           bash tests/picture-ban-check.test.sh
+diff --git a/docs/repo-settings.md b/docs/repo-settings.md
+index a794b6d..b4ee2d9 100644
+--- a/docs/repo-settings.md
++++ b/docs/repo-settings.md
+@@ -81,7 +81,7 @@ Opt-in (need per-repo judgement, hence flags):
+   `akira-toriyama` and `dotfiles` (the only write-default repos) were audited and
+   cleared; `SKIP_TOKEN_FLIP` lists any repo to hold back.
+ - `WITH_PROTECTION=1` — make `lint / lint` a required check (admin bypass:
+-  `enforce_admins:false`), **plus `build`, `bite / bite` and
++  `enforce_admins:false`), **plus `build`, `lines`, `bite / bite` and
+   `swift-latest / swift-latest` where the default branch HEAD carries a
+   check-run of that name** (t-jvdr, t-a3s1, t-dmjp). The probe is
+   ground truth, not file inference: a required context that no run produces
+diff --git a/fleet/README.md b/fleet/README.md
+index 3cbe08f..261a48d 100644
+--- a/fleet/README.md
++++ b/fleet/README.md
+@@ -38,7 +38,10 @@ one) counts that copy stale.
+   the old go.mod-only variant selection wiped chord's swift and study-engine's
+   npm entries, killing their bump PRs (t-vhr9). New ecosystems = drop a block
+   in `dependabot.d/` and add its `manifest:block` probe pair to the loop in
+-  `fleet-sync.yml`.
++  `fleet-sync.yml`. Two parts come from the repo's file tree instead
++  ([`scripts/fleet-lines.sh`](../scripts/fleet-lines.sh)): a gomod entry for each
++  `apps/<line>/go.mod`, and `/.github/actions/*` in the github-actions entry where
++  the repo has a composite action there.
+ - `commit-lint.yml` → each repo's `.github/workflows/commit-lint.yml` (caller
+   stub pinning [glyph](https://github.com/akira-toriyama/glyph)'s `lint.yml`
+   reusable at a concrete release tag; enforces the commit convention on every
+@@ -149,6 +152,9 @@ one) counts that copy stale.
+   `go.sum`, so a `go.sum` that changed without a re-pin fails that job.
+   Table-tested against a stubbed `nix` in
+   [`tests/repin-vendorhash.test.sh`](../tests/repin-vendorhash.test.sh).
++  A repo that ships several lines from `apps/<line>/` gets the same script in each
++  line that carries both files (`LINE_MANIFEST` in `fleet-sync.yml`), and
++  `fleet-repin` judges each line by its own `flake.nix`.
+ 
+ **Edit these canonical copies, never the per-repo copies** — fleet-sync overwrites
+ them on the next run.
+@@ -170,7 +176,7 @@ exists: a merged canonical used to wait most of a day for a timer. It is
+ |---|---|
+ | `FLEET_SYNC_PAT` | classic PAT with `repo` + `workflow` scopes. `workflow` is **required** to write `.github/workflows/*` in other repos; the default `GITHUB_TOKEN` cannot. It is the widest-privilege secret here, so give it a bounded **expiry** (e.g. 1 year); the `fleet-sync-pat-expiry-reminder` workflow files a rotation task ~30 days before it lapses. |
+ | `PROJECTS_WRITE_PAT` | fine-grained PAT scoped to the tracker repo (`projects`) with **Contents: Read & write only**, auto-expiring — fanned out to each repo as `PROJECTS_WRITE_PAT`. Replaces the retired furrow-status-bot App master key (t-ke0v): a leak now reaches only the tracker and expires on its own. |
+-| `HOMEBREW_TAP_DEPLOY_KEY` | private half of `homebrew-tap`'s **write deploy key** — the cask-push credential every releasing repo uses (t-6bhz). Fanned out to each repo whose release-channel workflow (`release.yml`, `update-tap.yml`, or `goreleaser.yml`) references it. No expiry by design: a deploy key has no rotation calendar to miss, and a leak grants git push to the one tap repo, not an account-scoped API surface. |
++| `HOMEBREW_TAP_DEPLOY_KEY` | private half of `homebrew-tap`'s **write deploy key** — the cask-push credential every releasing repo uses (t-6bhz). Fanned out to each repo whose release-channel workflow (`release.yml`, `update-tap.yml`, `goreleaser.yml`, or `publish.yml`) references it. No expiry by design: a deploy key has no rotation calendar to miss, and a leak grants git push to the one tap repo, not an account-scoped API surface. |
+ 
+ Manual runs **default to dry-run** (log only). Use `only-repo` to target one repo.
+ 
+@@ -202,7 +208,7 @@ notices one that stayed too long.
+   only), and `HOMEBREW_TAP_DEPLOY_KEY` grants git push to `homebrew-tap` and no
+   API surface at all. Fan-out is **gated on the consumer workflow** on the
+   target's default branch — the `task-lane` stub existing for the tracker PAT;
+-  a release-channel workflow (`release.yml`, `update-tap.yml`, or `goreleaser.yml`)
++  a release-channel workflow (`release.yml`, `update-tap.yml`, `goreleaser.yml`, or `publish.yml`)
+   actually **referencing** `HOMEBREW_TAP_DEPLOY_KEY` for the tap credential
+   (existence alone was too broad: some repos release without pushing a cask) — so
+   each credential lands only in repos that actually use it (a stub still in an open
+diff --git a/fleet/dependabot.d/gomod.yml b/fleet/dependabot.d/gomod.yml
+index baba956..d7d225b 100644
+--- a/fleet/dependabot.d/gomod.yml
++++ b/fleet/dependabot.d/gomod.yml
+@@ -1,7 +1,8 @@
+ 
+   # Go module updates for the Go tools (pare, furrow, glyph, …): dependency +
+   # security updates, batched into one weekly PR. Appended by fleet-sync only
+-  # where a root go.mod exists (fleet/dependabot.d/gomod.yml — see the base
++  # where a go.mod exists, at the root or in a line, apps/<line>/, one entry per
++  # line (scripts/fleet-lines.sh; fleet/dependabot.d/gomod.yml — see the base
+   # fleet/dependabot.yml header for the assembly scheme).
+   - package-ecosystem: gomod
+     directory: /
+diff --git a/scripts/apply-repo-settings.sh b/scripts/apply-repo-settings.sh
+index 278fa1d..8d5c570 100755
+--- a/scripts/apply-repo-settings.sh
++++ b/scripts/apply-repo-settings.sh
+@@ -402,8 +402,10 @@ for line in "${REPOS[@]}"; do
+   #    self-commit-lint.yml uses job id `commit-lint` ⇒ a different context.
+   #    PLUS the contexts the fleet's own callers produce — `build` (the swift
+   #    family's build.yml), `bite / bite` (the go-bite / swift-bite callers,
+-  #    job id `bite`) and `swift-latest / swift-latest` (fleet/swift-latest.yml,
+-  #    t-dmjp) — but only where a check-run of that name exists on the default
++  #    job id `bite`), `swift-latest / swift-latest` (fleet/swift-latest.yml,
++  #    t-dmjp) and `lines` (the one job that waits for every check of a repo
++  #    that ships several lines from apps/, so a new line adds no context) —
++  #    but only where a check-run of that name exists on the default
+   #    branch HEAD (t-jvdr, t-a3s1). The first two were hand-added per repo, so
+   #    every new repo opened the same hole: red bite/build PRs that were still
+   #    mergeable. The probe is ground truth, not file inference: a required
+@@ -430,6 +432,7 @@ for line in "${REPOS[@]}"; do
+       protection_matched=$((protection_matched + 1))
+       wants="lint / lint"
+       probed='build
++lines
+ bite / bite
+ swift-latest / swift-latest'
+       # Every page: a HEAD with matrix jobs and re-runs can carry more than the
+@@ -441,7 +444,7 @@ swift-latest / swift-latest'
+           fi
+         done <<<"$probed"
+       else
+-        echo "    warn: cannot read check-runs on $R@HEAD — 'build', 'bite / bite' and 'swift-latest / swift-latest' not considered this run (the next run heals)"
++        echo "    warn: cannot read check-runs on $R@HEAD — 'build', 'lines', 'bite / bite' and 'swift-latest / swift-latest' not considered this run (the next run heals)"
+       fi
+       # `review-gate / gate` (fleet/review-gate.yml: job `review-gate` calling
+       # the hub's reusable, whose job is `gate`) is required where the default
+diff --git a/scripts/fleet-lines.sh b/scripts/fleet-lines.sh
+new file mode 100644
+index 0000000..6d4c515
+--- /dev/null
++++ b/scripts/fleet-lines.sh
+@@ -0,0 +1,69 @@
++#!/usr/bin/env bash
++# What the tree of a repo says it is owed, beside what the root probes in
++# fleet-sync.yml already decide: the directories Dependabot reads, and the files
++# of a repo that ships several lines from apps/<line>/. A line is a directory
++# directly under apps/; a repo without one gets no output, so the fleet's
++# single-module repos are untouched. Table-tested by tests/fleet-lines.test.sh.
++#
++#   usage:  fleet-lines.sh actions <base>             < tree.json
++#           fleet-lines.sh dependabot <gomod-block>   < tree.json
++#           fleet-lines.sh pairs "<LINE_MANIFEST>"    < tree.json
++#   stdin:  the answer of `gh api repos/<r>/git/trees/HEAD?recursive=1`
++#   stdout: actions    — <base>, whose github-actions entry also names
++#                        /.github/actions/* where the repo has a composite
++#                        action there. `directory: /` covers .github/workflows
++#                        and a root action.yml alone: an older pin in
++#                        .github/actions/ was never proposed (measured,
++#                        cli-tui-monorepo-trial-2, run 50986964535 beside #21).
++#           dependabot — <gomod-block> once per apps/<line>/go.mod, its
++#                        `directory: /` moved to that line, in path order. One
++#                        entry per line and not one glob entry: a glob puts
++#                        every line's bumps into ONE pull request (measured,
++#                        cli-tui-monorepo-trial-2#20), so one line's red check
++#                        would hold the others' updates.
++#           pairs      — one `src:dest` per line and LINE_MANIFEST entry
++#                        `src:dest:probe+probe` whose probes all exist in that
++#                        line; dest and probes are relative to apps/<line>/.
++#   exit:   0 answered (no line is an empty answer); 2 usage, or a tree this
++#           cannot trust: unreadable, truncated, or a block whose directory
++#           line is not there to move. The caller must not read 2 as "no line"
++#           — that would erase a repo's Go updates for a day.
++set -euo pipefail
++
++die() { echo "fleet-lines: $1" >&2; exit 2; }
++[ "$#" -eq 2 ] || die "usage: fleet-lines.sh actions <base> | dependabot <gomod-block> | pairs <LINE_MANIFEST>"
++mode="$1" arg="$2"
++
++paths="$(jq -er 'if (.tree | type) == "array" and (.truncated != true) then ([.tree[] | select(.type == "blob") | .path | select(startswith("apps/") or startswith(".github/actions/"))] | join("\n")) else error("no whole tree") end' 2>/dev/null)" \
++  || die "the tree is unreadable or truncated"
++has() { printf '%s\n' "$paths" | grep -qxF -- "$1"; }
++lines="$(printf '%s\n' "$paths" | sed -n 's|^apps/\([^/][^/]*\)/.*$|\1|p' | LC_ALL=C sort -u)"
++
++one_directory() { [ "$(grep -cx '    directory: /' "$arg" 2>/dev/null)" = 1 ] || die "$arg has no single \`directory: /\` line to move"; }
++
++case "$mode" in
++  actions)
++    one_directory
++    if printf '%s\n' "$paths" | grep -Eq '^\.github/actions/[^/]+/action\.ya?ml$'; then
++      sed 's|^    directory: /$|    directories: ["/", "/.github/actions/*"]|' "$arg"
++    else
++      cat "$arg"
++    fi ;;
++  dependabot)
++    one_directory
++    for l in $lines; do
++      has "apps/$l/go.mod" || continue
++      sed "s|^    directory: /\$|    directory: /apps/$l|" "$arg"
++    done ;;
++  pairs)
++    for l in $lines; do
++      for entry in $arg; do
++        IFS=: read -r src dest probe <<<"$entry"
++        [ -n "$src" ] && [ -n "$dest" ] && [ -n "$probe" ] || die "not src:dest:probe — $entry"
++        owed=true
++        for p in ${probe//+/ }; do has "apps/$l/$p" || { owed=false; break; }; done
++        [ "$owed" = false ] || printf '%s:apps/%s/%s\n' "$src" "$l" "$dest"
++      done
++    done ;;
++  *) die "unknown mode $mode" ;;
++esac
+diff --git a/scripts/fleet-repin.sh b/scripts/fleet-repin.sh
+index 580c717..8a5d91b 100755
+--- a/scripts/fleet-repin.sh
++++ b/scripts/fleet-repin.sh
+@@ -25,7 +25,9 @@
+ #
+ # WHICH PULLS. An open pull on a `dependabot/go_modules/` branch, authored by
+ # dependabot, not a draft, not labelled `hold`, aimed at the default branch,
+-# whose diff touches go.sum and does NOT touch flake.nix. A diff that already
++# whose diff touches go.sum and does NOT touch flake.nix — at the root, or in a
++# line of a repo that ships several from apps/<line>/, each line judged by its
++# own pair of files. A diff that already
+ # carries flake.nix is a re-pin that landed (ours or a hand's) — dependabot
+ # never writes that file, so its presence is the idempotence signal, and a
+ # force-push that drops it (dependabot rebasing onto a newer bump) is exactly
+@@ -115,75 +117,81 @@ while IFS= read -r -u 4 name; do
+     if ! files="$(gh api "repos/$full/pulls/$num/files" --paginate --jq '.[].filename' 2>/dev/null </dev/null)"; then
+       fail "$tag cannot read its changed files — $title"; continue
+     fi
+-    if ! printf '%s\n' "$files" | grep -qx 'go.sum'; then skip no-go.sum "$tag the bump leaves go.sum alone — $title"; continue; fi
+-    if printf '%s\n' "$files" | grep -qx 'flake.nix'; then echo "already-repinned: $tag — $title"; already=$((already + 1)); continue; fi
+-
+-    # The head's flake.nix: its blob sha is what the write below names, so the
+-    # write refuses a branch that moved between this read and the PUT.
+-    err="$work/err"
+-    if flake_json="$(gh api "repos/$full/contents/flake.nix?ref=$head" 2>"$err" </dev/null)"; then
+-      flake_sha="$(printf '%s' "$flake_json" | jq -r '.sha')"
+-      # contents-has.sh, not an inline decode piped into `grep -q`: under
+-      # pipefail that shape reads a match as a miss (its header has the case).
+-      pins_rc=0
+-      printf '%s' "$flake_json" | jq -r '.content // empty' | bash "$(dirname "${BASH_SOURCE[0]}")/contents-has.sh" -E '^[[:space:]]*vendorHash = ' || pins_rc=$?
+-      if [ "$pins_rc" -eq 1 ]; then
+-        skip no-vendorhash "$tag flake.nix pins no vendorHash — $title"; continue
+-      elif [ "$pins_rc" -ne 0 ]; then
+-        fail "$tag cannot decode flake.nix at $head — $title"; continue
++    # Every module whose go.sum moved: `.` for the root, `apps/<line>` for a
++    # repo that ships lines. Each is judged by its own flake.nix.
++    modules="$(printf '%s\n' "$files" | awk '$0 == "go.sum" { print "." } /^apps\/[^\/]+\/go\.sum$/ { sub(/\/go\.sum$/, ""); print }')"
++    if [ -z "$modules" ]; then skip no-go.sum "$tag the bump leaves go.sum alone — $title"; continue; fi
++    while IFS= read -r -u 5 module; do
++      at=""; where=""; [ "$module" = . ] || { at="$module/"; where=" $module"; }
++      if printf '%s\n' "$files" | grep -qxF "${at}flake.nix"; then echo "already-repinned: $tag$where — $title"; already=$((already + 1)); continue; fi
++
++      # The head's flake.nix: its blob sha is what the write below names, so the
++      # write refuses a branch that moved between this read and the PUT.
++      err="$work/err"
++      if flake_json="$(gh api "repos/$full/contents/${at}flake.nix?ref=$head" 2>"$err" </dev/null)"; then
++        flake_sha="$(printf '%s' "$flake_json" | jq -r '.sha')"
++        # contents-has.sh, not an inline decode piped into `grep -q`: under
++        # pipefail that shape reads a match as a miss (its header has the case).
++        pins_rc=0
++        printf '%s' "$flake_json" | jq -r '.content // empty' | bash "$(dirname "${BASH_SOURCE[0]}")/contents-has.sh" -E '^[[:space:]]*vendorHash = ' || pins_rc=$?
++        if [ "$pins_rc" -eq 1 ]; then
++          skip no-vendorhash "$tag ${at}flake.nix pins no vendorHash — $title"; continue
++        elif [ "$pins_rc" -ne 0 ]; then
++          fail "$tag cannot decode ${at}flake.nix at $head — $title"; continue
++        fi
++      elif grep -q 'HTTP 404' "$err"; then
++        skip no-flake "$tag no ${at}flake.nix at $head — $title"; continue
++      else
++        fail "$tag cannot read ${at}flake.nix at $head: $(head -c 200 "$err") — $title"; continue
+       fi
+-    elif grep -q 'HTTP 404' "$err"; then
+-      skip no-flake "$tag no flake.nix at $head — $title"; continue
+-    else
+-      fail "$tag cannot read flake.nix at $head: $(head -c 200 "$err") — $title"; continue
+-    fi
+-    if ! gh api "repos/$full/contents/scripts/repin-vendorhash.sh?ref=$head" >/dev/null 2>"$err" </dev/null; then
+-      if grep -q 'HTTP 404' "$err"; then
+-        skip no-script "$tag scripts/repin-vendorhash.sh is not on $head (fleet-sync has not shipped it) — $title"; continue
++      if ! gh api "repos/$full/contents/${at}scripts/repin-vendorhash.sh?ref=$head" >/dev/null 2>"$err" </dev/null; then
++        if grep -q 'HTTP 404' "$err"; then
++          skip no-script "$tag ${at}scripts/repin-vendorhash.sh is not on $head (fleet-sync has not shipped it) — $title"; continue
++        fi
++        fail "$tag cannot read ${at}scripts/repin-vendorhash.sh at $head: $(head -c 200 "$err") — $title"; continue
+       fi
+-      fail "$tag cannot read scripts/repin-vendorhash.sh at $head: $(head -c 200 "$err") — $title"; continue
+-    fi
+ 
+-    if [ "$apply" != "1" ]; then echo "would-repin: $tag — $title"; would_repin=$((would_repin + 1)); continue; fi
++      if [ "$apply" != "1" ]; then echo "would-repin: $tag$where — $title"; would_repin=$((would_repin + 1)); continue; fi
+ 
+-    clone="$work/$name-$num"
+-    rm -rf "$clone"
+-    if ! gh repo clone "$full" "$clone" -- --quiet --depth 1 --branch "$head" >/dev/null 2>"$err" </dev/null; then
+-      fail "$tag cannot clone $head: $(head -c 200 "$err") — $title"; continue
+-    fi
+-    if ! out="$( (cd "$clone" && sh scripts/repin-vendorhash.sh) 2>&1 </dev/null)"; then
+-      fail "$tag scripts/repin-vendorhash.sh failed: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ' | head -c 300) — $title"; continue
+-    fi
+-    if cmp -s "$clone/flake.nix" <(printf '%s' "$flake_json" | jq -r '.content' | base64 -d); then
+-      echo "unchanged: $tag the ritual left flake.nix as it was ($(printf '%s' "$out" | tail -n 1 | head -c 120)) — $title"
+-      unchanged=$((unchanged + 1)); continue
+-    fi
++      clone="$work/$name-$num"
++      rm -rf "$clone"
++      if ! gh repo clone "$full" "$clone" -- --quiet --depth 1 --branch "$head" >/dev/null 2>"$err" </dev/null; then
++        fail "$tag cannot clone $head: $(head -c 200 "$err") — $title"; continue
++      fi
++      if ! out="$( (cd "$clone" && sh "${at}scripts/repin-vendorhash.sh") 2>&1 </dev/null)"; then
++        fail "$tag ${at}scripts/repin-vendorhash.sh failed: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ' | head -c 300) — $title"; continue
++      fi
++      if cmp -s "$clone/${at}flake.nix" <(printf '%s' "$flake_json" | jq -r '.content' | base64 -d); then
++        echo "unchanged: $tag the ritual left ${at}flake.nix as it was ($(printf '%s' "$out" | tail -n 1 | head -c 120)) — $title"
++        unchanged=$((unchanged + 1)); continue
++      fi
+ 
+-    b64="$(base64 < "$clone/flake.nix" | tr -d '\n')"
+-    msg="$(printf ':package:(nix)= re-pin vendorHash for the gomod bump\n\ngo.sum moved with the bump, so the flake'"'"'s fixed-output vendor hash no longer\nmatched. Derived by scripts/repin-vendorhash.sh (fleet-repin, %s).' "$(printf '%s' "$out" | tail -n 1 | head -c 200)")"
+-    if ! gh api -X PUT "repos/$full/contents/flake.nix" \
+-          -f "message=$msg" \
+-          -f "author[name]=hub-fleet-repin[bot]" \
+-          -f "author[email]=348590270+hub-fleet-repin[bot]@users.noreply.github.com" \
+-          -f "content=$b64" -f "branch=$head" -f "sha=$flake_sha" >/dev/null 2>"$err" </dev/null; then
+-      fail "$tag write refused: $(head -c 300 "$err" | tr '\n' ' ') — $title"; continue
+-    fi
+-    seen=false; back_ok=true
+-    for attempt in 1 2 3 4 5 6; do
+-      if ! back="$(gh api "repos/$full/pulls/$num/files" --paginate --jq '.[].filename' 2>/dev/null </dev/null)"; then
+-        back_ok=false; break
++      b64="$(base64 < "$clone/${at}flake.nix" | tr -d '\n')"
++      msg="$(printf ':package:(nix)= re-pin vendorHash for the gomod bump\n\ngo.sum moved with the bump, so the flake'"'"'s fixed-output vendor hash no longer\nmatched. Derived by scripts/repin-vendorhash.sh (fleet-repin, %s).' "$(printf '%s' "$out" | tail -n 1 | head -c 200)")"
++      if ! gh api -X PUT "repos/$full/contents/${at}flake.nix" \
++            -f "message=$msg" \
++            -f "author[name]=hub-fleet-repin[bot]" \
++            -f "author[email]=348590270+hub-fleet-repin[bot]@users.noreply.github.com" \
++            -f "content=$b64" -f "branch=$head" -f "sha=$flake_sha" >/dev/null 2>"$err" </dev/null; then
++        fail "$tag write refused: $(head -c 300 "$err" | tr '\n' ' ') — $title"; continue
+       fi
+-      if printf '%s\n' "$back" | grep -qx 'flake.nix'; then seen=true; break; fi
+-      [ "$attempt" -lt 6 ] && sleep "${FLEET_REPIN_READBACK_DELAY:-5}"
+-    done
+-    if [ "$back_ok" != true ]; then
+-      fail "$tag written, but the read-back failed — $title"; continue
+-    fi
+-    if [ "$seen" = true ]; then
+-      echo "repinned: $tag $(printf '%s' "$out" | tail -n 1 | head -c 160) — $title"; repinned=$((repinned + 1))
+-    else
+-      fail "$tag write answered success but the pull request's diff shows no flake.nix after 6 reads — $title"
+-    fi
++      seen=false; back_ok=true
++      for attempt in 1 2 3 4 5 6; do
++        if ! back="$(gh api "repos/$full/pulls/$num/files" --paginate --jq '.[].filename' 2>/dev/null </dev/null)"; then
++          back_ok=false; break
++        fi
++        if printf '%s\n' "$back" | grep -qxF "${at}flake.nix"; then seen=true; break; fi
++        [ "$attempt" -lt 6 ] && sleep "${FLEET_REPIN_READBACK_DELAY:-5}"
++      done
++      if [ "$back_ok" != true ]; then
++        fail "$tag written, but the read-back failed — $title"; continue
++      fi
++      if [ "$seen" = true ]; then
++        echo "repinned: $tag$where $(printf '%s' "$out" | tail -n 1 | head -c 160) — $title"; repinned=$((repinned + 1))
++      else
++        fail "$tag write answered success but the pull request's diff shows no ${at}flake.nix after 6 reads — $title"
++      fi
++    done 5<<<"$modules"
+   done 3<<<"$prs"
+ done 4<<<"$repos"
+ 
+diff --git a/scripts/furrow-pin-scan.sh b/scripts/furrow-pin-scan.sh
+index f8b30d5..01cdda4 100644
+--- a/scripts/furrow-pin-scan.sh
++++ b/scripts/furrow-pin-scan.sh
+@@ -11,6 +11,15 @@
+ #   go-install-unpinned  <ref>  <line>   … at @latest, @main, a SHA, …
+ #   ref                  <tag>  <line>   any other akira-toriyama/furrow…@vX.Y.Z
+ #   ref-unpinned         <ref>  <line>   … at a non-release ref
++#   other-line           <ref>  <line>   any of the above, of a line that is not
++#                                        the furrow CLI (apps/tui, …)
++#
++# furrow ships several lines from apps/<line>/, and a release tag names its
++# line: `apps/cli/vX.Y.Z` is the CLI's (a bare `vX.Y.Z` is the CLI's from before
++# the lines). `go install` takes no such prefix — the line is in the path
++# (…/furrow/apps/cli/v12/cmd/furrow@v12.0.0) — so its record holds a bare
++# version. The other lines have their own versions, so the CLI's canonical says
++# nothing about them; they are reported apart, never dropped.
+ #
+ # The sibling of scripts/glyph-pin-scan.sh, and simpler on purpose: furrow has no
+ # install composite, so there is no `version:` input to attribute to a step and no
+@@ -64,7 +73,10 @@ BEGIN {
+     # sync-task-lane reusable installs the furrow binary of its own tag
+     # (skew-free), so anything that can move out from under the audit is drift
+     # by definition.
+-    if (tag ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print kind "\t" tag "\t" NR
++    path = ref; sub(/@.*$/, "", path)
++    if ((path ~ /\/apps\// && path !~ /\/apps\/cli(\/|$)/) || (tag ~ /^apps\// && tag !~ /^apps\/cli\//))
++                                           print "other-line\t" tag "\t" NR
++    else if (tag ~ /^(apps\/cli\/)?v[0-9]+\.[0-9]+\.[0-9]+$/) print kind "\t" tag "\t" NR
+     else                                   print kind "-unpinned\t" tag "\t" NR
+   }
+ }
+diff --git a/scripts/go-toolchain-bump.sh b/scripts/go-toolchain-bump.sh
+index 3191d81..b6c9645 100644
+--- a/scripts/go-toolchain-bump.sh
++++ b/scripts/go-toolchain-bump.sh
+@@ -9,7 +9,7 @@
+ #           writes nothing (the fleet-sync shape: dispatch defaults to dry)
+ #           BOT_ID  the user id of hub-go-toolchain-bump[bot]. Required with
+ #           APPLY=1, never read without it (see THE AUTHOR)
+-#   stdout: one line per repo that has a root go.mod —
++#   stdout: one line per repo that has a root go.mod, or per line of apps/ —
+ #             no-toolchain / up-to-date / would-bump / landed / level
+ #           then, for that repo, pr-opened / pr-exists and one line per stale
+ #           pull — closed-stale / would-close-stale / stale-left;
+@@ -37,9 +37,9 @@
+ # end-of-life minor still moves to its own last patch, as `go get` does.
+ #
+ # WHICH REPOS. Every non-archived source repo of <owner> whose default branch
+-# has a go.mod at its root. Only the root: a module in a subdirectory is not
+-# read. Each repo is read at ONE tip sha of its default branch, and that sha is
+-# the parent the branch is built on.
++# has a go.mod at its root or, without one, in the lines it ships (apps/<line>/).
++# A module anywhere else is not read. Each repo is read at ONE tip sha of its
++# default branch, and that sha is the parent the branch is built on.
+ #   - no toolchain line: out of scope, one quiet `no-toolchain:` line. Most Go
+ #     repos of the fleet are this; it is not a finding.
+ #   - the line at the target, or a `go` line that already requires the target:
+@@ -157,93 +157,127 @@ while IFS=' ' read -r -u 4 name db; do
+   base="$(gh api "repos/$full/git/ref/heads/$db" --jq .object.sha 2>/dev/null </dev/null)" || base=""
+   if [ -z "$base" ]; then skip "could not read the tip of $full@$db"; continue; fi
+ 
+-  if mod_json="$(gh api "repos/$full/contents/go.mod?ref=$base" 2>"$err" </dev/null)"; then
++  # The modules: the root's go.mod or, in a repo that ships several lines, the
++  # one of each apps/<line>/.
++  if gh api "repos/$full/contents/go.mod?ref=$base" >"$work/json" 2>"$err" </dev/null; then
++    mods=go.mod
++  elif ! grep -q 'HTTP 404' "$err"; then
++    skip "could not read go.mod of $full@$db ($(oneline "$err"))"; continue
++  elif mods="$(gh api "repos/$full/contents/apps?ref=$base" --jq '.[] | select(.type == "dir") | "apps/\(.name)/go.mod"' 2>"$err" </dev/null)"; then
+     :
+   elif grep -q 'HTTP 404' "$err"; then
+     no_go_mod=$((no_go_mod + 1)); continue
+   else
+-    skip "could not read go.mod of $full@$db ($(oneline "$err"))"; continue
+-  fi
+-  orig="$work/go.mod"; new="$work/go.mod.new"
+-  if ! printf '%s' "$mod_json" | jq -r '.content // empty' 2>/dev/null | base64 -d > "$orig" 2>/dev/null || [ ! -s "$orig" ]; then
+-    skip "could not decode go.mod of $full@$db"; continue
++    skip "could not read apps/ of $full@$db ($(oneline "$err"))"; continue
+   fi
+ 
+-  # What the line says now, through the rewriter's own reader.
+-  cur="$(bash "$rewrite" --read < "$orig" 2>"$err")"; rc=$?
+-  case "$rc" in
+-    0) ;;
+-    4) echo "::warning::go-toolchain-bump: $full go.mod carries a toolchain line that cannot be moved mechanically: $(oneline "$err")"
+-       unfixable=$((unfixable + 1)); continue ;;
+-    *) fail "the rewriter's reader exited $rc on $full go.mod — $(oneline "$err")"; continue ;;
+-  esac
++  # plan: one "<want> <cur> <new-file>:<path>" per go.mod that is behind.
++  # keep: the branches an open go-toolchain/ pull of this repo may be on.
++  : > "$work/plan"
++  keep=" "; settled=true; why=""; nmods=0
++  while IFS= read -r -u 5 mod; do
++    [ -n "$mod" ] || continue
++    if [ "$mod" != go.mod ] && ! gh api "repos/$full/contents/$mod?ref=$base" >"$work/json" 2>"$err" </dev/null; then
++      grep -q 'HTTP 404' "$err" && continue   # a line that is not a Go module
++      skip "could not read $mod of $full@$db ($(oneline "$err"))"; settled=false; continue
++    fi
++    nmods=$((nmods + 1))
++    at="$full"; [ "$mod" = go.mod ] || at="$full ${mod%/go.mod}"
++    mkdir -p "$work/$nmods"
++    orig="$work/$nmods/go.mod"; new="$orig.new"
++    if ! jq -r '.content // empty' "$work/json" 2>/dev/null | base64 -d > "$orig" 2>/dev/null || [ ! -s "$orig" ]; then
++      skip "could not decode $mod of $full@$db"; settled=false; continue
++    fi
++
++    # What the line says now, through the rewriter's own reader.
++    cur="$(bash "$rewrite" --read < "$orig" 2>"$err")"; rc=$?
++    case "$rc" in
++      0) ;;
++      4) echo "::warning::go-toolchain-bump: $full $mod carries a toolchain line that cannot be moved mechanically: $(oneline "$err")"
++         unfixable=$((unfixable + 1)); settled=false; continue ;;
++      *) fail "the rewriter's reader exited $rc on $full $mod — $(oneline "$err")"; settled=false; continue ;;
++    esac
++    if [ "$cur" = "no-toolchain" ]; then
++      echo "no-toolchain: $at"; no_toolchain=$((no_toolchain + 1))
++      why="${why:+$why; }$mod on $db has no toolchain line"; continue
++    fi
+ 
+-  # keep: the one branch an open go-toolchain/ pull of this repo may be on.
+-  keep=""; settled=true; why=""
+-  if [ "$cur" = "no-toolchain" ]; then
+-    echo "no-toolchain: $full"; no_toolchain=$((no_toolchain + 1))
+-    why="go.mod on $db has no toolchain line"
+-  else
+     minor="${cur#go1.}"; minor="${minor%%.*}"
+     patch="$(newest_patch "$minor")"
+     if [ -z "$patch" ]; then
+-      echo "::warning::go-toolchain-bump: $full is on $cur and the proxy lists no release of go1.$minor — left as it is"
+-      unfixable=$((unfixable + 1)); continue
++      echo "::warning::go-toolchain-bump: $at is on $cur and the proxy lists no release of go1.$minor — left as it is"
++      unfixable=$((unfixable + 1)); settled=false; continue
+     fi
+     want="go1.$minor.$patch"
+ 
+     bash "$rewrite" "$want" < "$orig" > "$new" 2>"$err"; rc=$?
+     case "$rc" in
+       0) ;;
+-      4) echo "::warning::go-toolchain-bump: $full go.mod carries a toolchain line that cannot be moved to $want mechanically: $(oneline "$err")"
+-         unfixable=$((unfixable + 1)); continue ;;
+-      *) fail "the rewriter exited $rc on $full go.mod, target $want — $(oneline "$err")"; continue ;;
++      4) echo "::warning::go-toolchain-bump: $full $mod carries a toolchain line that cannot be moved to $want mechanically: $(oneline "$err")"
++         unfixable=$((unfixable + 1)); settled=false; continue ;;
++      *) fail "the rewriter exited $rc on $full $mod, target $want — $(oneline "$err")"; settled=false; continue ;;
+     esac
+ 
+-    if cmp -s "$orig" "$new"; then
++    if ! cmp -s "$orig" "$new"; then
++      echo "$want $cur $new:$mod" >> "$work/plan"
++    else
++      up_to_date=$((up_to_date + 1))
+       if [ "$cur" = "$want" ]; then
+-        echo "up-to-date: $full $cur"
+-        why="$db is already at $cur"
++        echo "up-to-date: $at $cur"
++        why="${why:+$why; }$db is already at $cur"
+       else
+-        echo "up-to-date: $full $cur (the go line already requires $want or newer)"
+-        why="the go line on $db already requires $want or newer"
++        echo "up-to-date: $at $cur (the go line already requires $want or newer)"
++        why="${why:+$why; }the go line on $db already requires $want or newer"
+       fi
+-      up_to_date=$((up_to_date + 1))
++    fi
++  done 5<<<"$mods"
++  [ "$nmods" -gt 0 ] || { no_go_mod=$((no_go_mod + 1)); continue; }
++
++  # One branch and one pull per target: lines on one minor move together, and
++  # the title names the oldest of their versions (automerge-tier.sh reads
++  # exactly one pair).
++  while IFS= read -r -u 5 want; do
++    [ -n "$want" ] || continue
++    cur="$(awk -v w="$want" '$1 == w { print $2 }' "$work/plan" | sort -t. -k3,3n | head -n 1)"
++    files=(); names=""
++    while IFS=' ' read -r w _ pair; do
++      [ "$w" = "$want" ] || continue
++      files+=("$pair"); names="${names:+$names, }${pair##*:}"
++    done < "$work/plan"
++    minor="${want#go1.}"; minor="${minor%%.*}"
++    bumps=$((bumps + 1))
++    branch="go-toolchain/$want"; keep="$keep$branch "
++    why="${why:+$why; }the target is now $want, on the branch $branch"
++    title=":arrow_up:(deps)~ raise the Go toolchain to $want ($cur -> $want)"
++    at="$full"; [ "$names" = go.mod ] || at="$full ($names)"
++    if [ "$apply" != "1" ]; then
++      echo "would-bump: $at $cur -> $want"; continue
++    fi
++    landed_ok=true
++    land_out="$(bash "$land" "$bot" "$bot_id" "$full" "$base" "$branch" "$title"$'\n\n'"${names//, /$'\n'}" "${files[@]}" 2>"$err" </dev/null)"; rc=$?
++    case "$rc" in
++      0) sha="${land_out##* }"
++         case "$land_out" in
++           landed\ *) echo "landed: $at $branch@${sha:0:7} ($cur -> $want)"; landed=$((landed + 1)) ;;
++           *)         echo "level: $at $branch@${sha:0:7} ($cur -> $want)"; level=$((level + 1)) ;;
++         esac ;;
++      3) echo "::warning::go-toolchain-bump: $branch on $full carries commits this writer did not author — left as it is; update or close it by hand ($(oneline "$err"))"
++         skipped=$((skipped + 1)); landed_ok=false ;;
++      4) fail "$full cannot land $branch: the writer's bot does not resolve ($(oneline "$err"))"; landed_ok=false ;;
++      *) fail "$full cannot land $branch ($(oneline "$err"))"; landed_ok=false ;;
++    esac
++    [ "$landed_ok" = true ] || { settled=false; continue; }
++    # shellcheck disable=SC2016  # the backticks are markdown code spans in the PR body, not command substitution
++    body="$(printf 'Raises the `toolchain` line of `%s` from **%s** to **%s**, the newest patch of Go 1.%s on proxy.golang.org.\n\nOnly that line changed. The rewriter refuses and writes nothing if any other byte moves.\n\nWhy a hub job opens this: Dependabot never moves the toolchain line, and a Go standard-library advisory raises no Dependabot alert. A stdlib fix reaches this repo only when this line is raised.\n\nMerging releases nothing. The `~` in the title asks for a patch release at the next tag, because the toolchain decides the standard library a shipped binary links.\n\nTo stop this bump, label the pull request `hold`. A closed one is opened again by the next run.\n\nSee `akira-toriyama/.github`: `scripts/go-toolchain-bump.sh`, `scripts/go-toolchain-rewrite.sh`.\n' \
++      "${names//, /\`, \`}" "$cur" "$want" "$minor")"
++    if url="$(gh pr create --repo "$full" --base "$db" --head "$branch" --title "$title" --body "$body" 2>"$err" </dev/null)"; then
++      echo "pr-opened: $full $(printf '%s\n' "$url" | tail -n 1)"; prs=$((prs + 1))
++    elif grep -q 'already exists' "$err"; then
++      echo "pr-exists: $full $branch"
+     else
+-      bumps=$((bumps + 1))
+-      branch="go-toolchain/$want"; keep="$branch"
+-      why="the target is now $want, on the branch $branch"
+-      title=":arrow_up:(deps)~ raise the Go toolchain to $want ($cur -> $want)"
+-      if [ "$apply" != "1" ]; then
+-        echo "would-bump: $full $cur -> $want"
+-      else
+-        land_out="$(bash "$land" "$bot" "$bot_id" "$full" "$base" "$branch" "$title"$'\n\n''go.mod' "$new:go.mod" 2>"$err" </dev/null)"; rc=$?
+-        case "$rc" in
+-          0) sha="${land_out##* }"
+-             case "$land_out" in
+-               landed\ *) echo "landed: $full $branch@${sha:0:7} ($cur -> $want)"; landed=$((landed + 1)) ;;
+-               *)         echo "level: $full $branch@${sha:0:7} ($cur -> $want)"; level=$((level + 1)) ;;
+-             esac ;;
+-          3) echo "::warning::go-toolchain-bump: $branch on $full carries commits this writer did not author — left as it is; update or close it by hand ($(oneline "$err"))"
+-             skipped=$((skipped + 1)); settled=false ;;
+-          4) fail "$full cannot land $branch: the writer's bot does not resolve ($(oneline "$err"))"; settled=false ;;
+-          *) fail "$full cannot land $branch ($(oneline "$err"))"; settled=false ;;
+-        esac
+-        if [ "$settled" = true ]; then
+-          # shellcheck disable=SC2016  # the backticks are markdown code spans in the PR body, not command substitution
+-          body="$(printf 'Raises the `toolchain` line of `go.mod` from **%s** to **%s**, the newest patch of Go 1.%s on proxy.golang.org.\n\nOnly that line changed. The rewriter refuses and writes nothing if any other byte moves.\n\nWhy a hub job opens this: Dependabot never moves the toolchain line, and a Go standard-library advisory raises no Dependabot alert. A stdlib fix reaches this repo only when this line is raised.\n\nMerging releases nothing. The `~` in the title asks for a patch release at the next tag, because the toolchain decides the standard library a shipped binary links.\n\nTo stop this bump, label the pull request `hold`. A closed one is opened again by the next run.\n\nSee `akira-toriyama/.github`: `scripts/go-toolchain-bump.sh`, `scripts/go-toolchain-rewrite.sh`.\n' \
+-            "$cur" "$want" "$minor")"
+-          if url="$(gh pr create --repo "$full" --base "$db" --head "$branch" --title "$title" --body "$body" 2>"$err" </dev/null)"; then
+-            echo "pr-opened: $full $(printf '%s\n' "$url" | tail -n 1)"; prs=$((prs + 1))
+-          elif grep -q 'already exists' "$err"; then
+-            echo "pr-exists: $full $branch"
+-          else
+-            fail "$full has $branch but its pull request could not be opened ($(oneline "$err"))"; settled=false
+-          fi
+-        fi
+-      fi
++      fail "$full has $branch but its pull request could not be opened ($(oneline "$err"))"; settled=false
+     fi
+-  fi
++  done 5<<<"$(awk '{ print $1 }' "$work/plan" | sort -u)"
+ 
+   # The stale pulls (header). Not reached for a repo left to a person above,
+   # and skipped for one whose new branch or pull could not be written.
+@@ -255,7 +289,7 @@ while IFS=' ' read -r -u 4 name db; do
+   [ -n "$open" ] || continue
+   while IFS=$'\t' read -r -u 3 num head author; do
+     [ -n "$num" ] || continue
+-    [ "$head" != "$keep" ] || continue
++    case "$keep" in *" $head "*) continue ;; esac
+     tag="$full#$num"
+     if [ "$author" != "$owner" ]; then
+       echo "::warning::go-toolchain-bump: stale-left: $tag on $head was opened by $author, not the hub's PAT user $owner — close it by hand ($why)"
+diff --git a/tests/apply-repo-settings.test.sh b/tests/apply-repo-settings.test.sh
+index 34eea4f..4accf0e 100644
+--- a/tests/apply-repo-settings.test.sh
++++ b/tests/apply-repo-settings.test.sh
+@@ -278,6 +278,9 @@ printf 'build\nbite / bite\nswift-latest / swift-latest\nAnalyze (actions)\n' >"
+ printf 'test-macos\ntest-linux\n' >"$STUB_HOME/check-runs.libish"
+ # goish is the Go shape: a bite caller and go-ci, no `build`.
+ printf 'bite / bite\nci / test (ubuntu-latest)\nlint / lint\n' >"$STUB_HOME/check-runs.goish"
++# monoish ships lines: each line's own checks, and `lines` that waits for them.
++printf 'monoish\tPUBLIC\n' >>"$STUB_HOME/repos"; cp "$canonical" "$STUB_HOME/commit-lint.monoish"
++printf 'cli-bite / bite\ntui-bite / bite\nlines\n' >"$STUB_HOME/check-runs.monoish"
+ # secretish answers 403 to the protection endpoint, as every private repo does.
+ : >"$STUB_HOME/protection-unreadable.secretish"
+ 
+@@ -290,6 +293,11 @@ if [ "$RC" -eq 0 ] \
+ else
+   fail "build, bite and swift-latest are required where HEAD demonstrably runs them, and only there"
+ fi
++if printf '%s' "$OUT" | grep -q "would: protection(PUT new): require \[lines, lint / lint\]"; then
++  pass "a repo that ships lines is required \`lines\`, and none of the per-line checks"
++else
++  fail "a repo that ships lines is required \`lines\`, and none of the per-line checks"
++fi
+ if [ "$RC" -eq 0 ] \
+   && printf '%s' "$OUT" | grep -q "n/a: branch protection (private repo" \
+   && ! printf '%s' "$OUT" | grep -q "unreadable: branch protection in secretish"; then
+diff --git a/tests/fleet-lines.test.sh b/tests/fleet-lines.test.sh
+new file mode 100644
+index 0000000..85dd779
+--- /dev/null
++++ b/tests/fleet-lines.test.sh
+@@ -0,0 +1,64 @@
++#!/usr/bin/env bash
++# Table-test scripts/fleet-lines.sh — what fleet-sync hands a repo that ships
++# several lines from apps/<line>/. Runs the REAL script against the REAL gomod
++# block and LINE_MANIFEST. Needs bash + jq.
++set -uo pipefail
++
++here="$(cd "$(dirname "$0")" && pwd)"
++root="$(dirname "$here")"
++script="$root/scripts/fleet-lines.sh"
++block="$root/fleet/dependabot.d/gomod.yml"
++base="$root/fleet/dependabot.yml"
++sync="$root/.github/workflows/fleet-sync.yml"
++line_manifest="$(sed -n 's/^ *LINE_MANIFEST="\(.*\)"$/\1/p' "$sync")"
++fails=0
++check() { # check <name> <want> <got>
++  if [ "$2" = "$3" ]; then echo "ok   - $1"; else
++    echo "FAIL - $1"; echo "       want: $2"; echo "       got:  $3"; fails=$((fails + 1)); fi
++}
++tree() { printf '%s\n' "$@" | jq -R '{path: ., type: "blob"}' | jq -s '{truncated: false, tree: .}'; }
++[ -n "$line_manifest" ] || { echo "FAIL - no LINE_MANIFEST in $sync"; exit 1; }
++
++mono="$(tree README.md .github/workflows/x.yml apps/README.md \
++  apps/cli/go.mod apps/cli/go.sum apps/cli/flake.nix apps/cli/internal/go.mod \
++  apps/mcp/go.mod apps/tui/go.mod apps/tui/go.sum apps/web/package.json)"
++got="$(printf '%s' "$mono" | bash "$script" dependabot "$block")"
++check "one gomod entry per line that has a go.mod, in order" "/apps/cli /apps/mcp /apps/tui" \
++  "$(printf '%s\n' "$got" | sed -n 's/^    directory: //p' | tr '\n' ' ' | sed 's/ $//')"
++check "each entry is the canonical block but for its directory" \
++  "$(cat "$block" "$block" "$block")" "$(printf '%s\n' "$got" | sed 's|^    directory: /apps/.*|    directory: /|')"
++check "the vendorHash script goes to the line with a flake.nix and a go.sum" \
++  "fleet/repin-vendorhash.sh:apps/cli/scripts/repin-vendorhash.sh" \
++  "$(printf '%s' "$mono" | bash "$script" pairs "$line_manifest")"
++
++# Dependabot reads .github/actions/ only when it is named.
++comp="$(tree go.mod .github/actions/build-line/action.yml .github/workflows/x.yml)"
++check "a composite action adds its directory to the actions entry" '    directories: ["/", "/.github/actions/*"]' \
++  "$(printf '%s' "$comp" | bash "$script" actions "$base" | grep -E '^    director')"
++check "…and changes nothing else" "$(cat "$base")" \
++  "$(printf '%s' "$comp" | bash "$script" actions "$base" | sed 's|^    directories: .*|    directory: /|')"
++check "without one the base is the canonical, byte for byte" "$(cat "$base")" "$(printf '%s' "$mono" | bash "$script" actions "$base")"
++
++single="$(tree go.mod go.sum flake.nix scripts/x.sh docs/apps/cli/go.mod)"
++check "a single-module repo is owed no line entry" "" "$(printf '%s' "$single" | bash "$script" dependabot "$block")"
++check "…and no line file" "" "$(printf '%s' "$single" | bash "$script" pairs "$line_manifest")"
++
++# An answer that is not the whole tree is never "no line".
++for bad in '' '{"message":"Not Found"}' '{"truncated":true,"tree":[]}'; do
++  printf '%s' "$bad" | bash "$script" dependabot "$block" >/dev/null 2>&1
++  check "exit 2 on an untrusted tree: ${bad:-empty}" 2 "$?"
++done
++printf '%s' "$mono" | bash "$script" dependabot "$block.gone" >/dev/null 2>&1
++check "exit 2 on a block without its directory line" 2 "$?"
++
++# The workflow uses it, for the write and for the read-back.
++# shellcheck disable=SC2016 # the workflow's own text
++check "the sync loop writes the line files" 1 "$(grep -cF 'for pair in $MANIFEST $line_pairs $dep_pair; do' "$sync")"
++# shellcheck disable=SC2016 # the workflow's own text
++check "the read-back reads them" 1 "$(grep -cF 'for pair in $MANIFEST $(cat "$RUNNER_TEMP/assembled/$repo.pairs") $dep_pair; do' "$sync")"
++missing=""
++for e in $line_manifest; do [ -f "$root/${e%%:*}" ] || missing="$missing ${e%%:*}"; done
++check "every LINE_MANIFEST src exists" "" "$missing"
++
++[ "$fails" -eq 0 ] || { echo "$fails fleet-lines case(s) failed"; exit 1; }
++echo "all fleet-lines cases passed"
+diff --git a/tests/fleet-manifest.test.sh b/tests/fleet-manifest.test.sh
+index 202d92d..5cbb897 100644
+--- a/tests/fleet-manifest.test.sh
++++ b/tests/fleet-manifest.test.sh
+@@ -244,9 +244,9 @@ fi
+ # stale furrow pin (v0.2.1/v0.12.0 → v0.13.0)", and the tracker has carried
+ # several separate one-off bump tasks for the same mechanical invariant. Bumping
+ # furrow should fail here until every site moves together.
+-furrow_refs="$(grep -rhoE 'akira-toriyama/furrow[^ ]*@v[0-9]+\.[0-9]+\.[0-9]+' \
++furrow_refs="$(grep -rhoE 'akira-toriyama/furrow[^ ]*@(apps/cli/)?v[0-9]+\.[0-9]+\.[0-9]+' \
+   "$root/.github/workflows" "$root/fleet" 2>/dev/null | sed 's/^.*@//' | sort -u)"
+-furrow_count="$(grep -rlE 'akira-toriyama/furrow[^ ]*@v[0-9]+\.[0-9]+\.[0-9]+' \
++furrow_count="$(grep -rlE 'akira-toriyama/furrow[^ ]*@(apps/cli/)?v[0-9]+\.[0-9]+\.[0-9]+' \
+   "$root/.github/workflows" "$root/fleet" 2>/dev/null | wc -l | tr -d ' ')"
+ if [ -z "$furrow_refs" ]; then
+   bad "every furrow reference names the same release" \
+diff --git a/tests/fleet-repin.test.sh b/tests/fleet-repin.test.sh
+index 691a997..93ac00e 100755
+--- a/tests/fleet-repin.test.sh
++++ b/tests/fleet-repin.test.sh
+@@ -78,7 +78,7 @@ case "$cmd $sub $verb" in
+         # A lagging write: the first two reads after the PUT still show the old list.
+         if [ -e "$STUB_HOME/lag-$rr" ]; then
+           c="$(cat "$STUB_HOME/lag-$rr")"; c=$((c + 1)); printf '%s' "$c" > "$STUB_HOME/lag-$rr"
+-          if [ "$c" -le 2 ]; then emit "$(grep -vx flake.nix "$f" | jq -R '{filename: .}' | jq -s .)"; exit 0; fi
++          if [ "$c" -le 2 ]; then emit "$(grep -v 'flake\.nix$' "$f" | jq -R '{filename: .}' | jq -s .)"; exit 0; fi
+         fi
+         emit "$(jq -R '{filename: .}' "$f" | jq -s .)" ;;
+       repos/*/contents/*)
+@@ -104,7 +104,7 @@ case "$cmd $sub $verb" in
+               printf '%s' "$fields" | tr ' ' '\n' | sed -n 's/^content=//p' | base64 -d > "$STUB_HOME/written-$rr.nix"
+               n="$(ls "$STUB_HOME" | sed -n "s/^files-$rr-\([0-9]*\)\.txt$/\1/p" | head -1)"; echo flake.nix >> "$STUB_HOME/files-$rr-$n.txt" ;;
+       *) printf '%s' "$fields" | tr ' ' '\n' | sed -n 's/^content=//p' | base64 -d > "$STUB_HOME/written-$rr.nix"
+-         n="$(ls "$STUB_HOME" | sed -n "s/^files-$rr-\([0-9]*\)\.txt$/\1/p" | head -1)"; echo flake.nix >> "$STUB_HOME/files-$rr-$n.txt" ;;
++         n="$(ls "$STUB_HOME" | sed -n "s/^files-$rr-\([0-9]*\)\.txt$/\1/p" | head -1)"; echo "${path#*/contents/}" >> "$STUB_HOME/files-$rr-$n.txt" ;;
+     esac
+     emit '{"commit":{"sha":"c0ffee"}}' ;;
+   *) echo "stub gh: unhandled $cmd $sub $verb $path" >&2; exit 64 ;;
+@@ -341,6 +341,47 @@ check "only-repo exits 0" [ "$rc" -eq 0 ]
+ check "only-repo never lists the fleet" [ "$(grep -c '^repo list' "$STUB_HOME/calls.log")" -eq 0 ]
+ check "only-repo counts one repo" line "dry-run=true across 1 repo(s)"
+ 
++# ── a repo that ships lines from apps/<line>/: each line by its own files ──
++# linehead <repo> <ref> <line> [flake|noflake] — one line of that head
++linehead() {
++  local d="$STUB_HOME/head-$1-$2/apps/$3"; mkdir -p "$d/scripts"
++  printf 'x v1 h1:a=\n' > "$d/go.sum"
++  [ "${4:-flake}" = flake ] || return 0
++  printf '{\n  vendorHash = "sha256-OLD=";\n}\n' > "$d/flake.nix"
++  # The canonical's own first step: it works from its line, wherever it is run.
++  # shellcheck disable=SC2016 # the ritual's own text
++  printf '#!/bin/sh\ncd "$(dirname "$0")/.." && sed -i.bak "s/sha256-OLD=/sha256-NEW=/" flake.nix && rm -f flake.nix.bak\necho "re-pinned %s"\n' "$3" > "$d/scripts/repin-vendorhash.sh"
++}
++g=dependabot/go_modules/apps/cli/gomod-1
++fresh
++repo mono
++pr mono 1 "$g" app/dependabot 'bump cli'
++files mono 1 apps/cli/go.mod apps/cli/go.sum
++linehead mono "$g" cli
++APPLY=1 run_script o; rc=$?
++check "line: exit 0" [ "$rc" -eq 0 ]
++check "line: writes that line's flake.nix, once" [ "$(grep '^api  PUT' "$STUB_HOME/calls.log" | grep -c 'repos/o/mono/contents/apps/cli/flake.nix ')" -eq 1 ]
++check "line: …and no other file" [ "$(puts)" -eq 1 ]
++check "line: …re-pinned" grep -q 'sha256-NEW=' "$STUB_HOME/written-mono.nix"
++check "line: the report names the line" line "repinned: o/mono#1 apps/cli re-pinned cli — bump cli"
++
++# a grouped bump that moves two lines: each judged, neither hides the other
++fresh
++repo mono
++pr mono 1 "$g" app/dependabot 'bump both'
++files mono 1 apps/cli/go.sum apps/tui/go.sum
++linehead mono "$g" cli; linehead mono "$g" tui
++APPLY=1 run_script o; rc=$?
++check "two lines: both are re-pinned" [ "$(out '^repinned: o/mono#1 apps/')" -eq 2 ]
++fresh
++repo mono
++pr mono 1 "$g" app/dependabot 'bump both'
++files mono 1 apps/cli/go.sum apps/tui/go.sum apps/cli/flake.nix
++linehead mono "$g" cli; linehead mono "$g" tui noflake
++run_script o; rc=$?
++check "two lines: a re-pin that landed on one is not taken for the other" line "already-repinned: o/mono#1 apps/cli — bump both"
++check "two lines: …and the flakeless one is a counted skip" line "skipped(no-flake): o/mono#1 no apps/tui/flake.nix at $g"
++
+ # the step summary mirrors the counts
+ fresh
+ repo alpha
+diff --git a/tests/furrow-pin-scan.test.sh b/tests/furrow-pin-scan.test.sh
+index f9609bb..edc271f 100644
+--- a/tests/furrow-pin-scan.test.sh
++++ b/tests/furrow-pin-scan.test.sh
+@@ -107,6 +107,36 @@ jobs:
+ EOF
+ )" "$(printf 'uses\tv1.0.0\t3')"
+ 
++# furrow ships lines from apps/<line>/: the CLI's tag carries its line, `go
++# install` carries it in the path, and another line's version is no CLI drift.
++case_ "the CLI's line tag, and go install's bare version" "$(cat <<'EOF'
++jobs:
++  sync:
++    uses: akira-toriyama/furrow/.github/workflows/sync-task-lane.yml@apps/cli/v12.0.0
++  b:
++    steps:
++      - run: go install github.com/akira-toriyama/furrow/apps/cli/v12/cmd/furrow@v12.0.0
++        env:
++          FURROW_RELEASE: akira-toriyama/furrow@apps/cli/v12.0.0
++EOF
++)" "$(printf 'uses\tapps/cli/v12.0.0\t3\ngo-install\tv12.0.0\t6\nref\tapps/cli/v12.0.0\t8')"
++case_ "a moving ref of the CLI's line is still unpinned" "$(cat <<'EOF'
++jobs:
++  a:
++    uses: akira-toriyama/furrow/.github/workflows/sync-task-lane.yml@apps/cli/v12
++  b:
++    uses: akira-toriyama/furrow/.github/workflows/sync-task-lane.yml@apps/cli/v12.0.0-rc.1
++EOF
++)" "$(printf 'uses-unpinned\tapps/cli/v12\t3\nuses-unpinned\tapps/cli/v12.0.0-rc.1\t5')"
++case_ "another line of furrow is reported apart" "$(cat <<'EOF'
++jobs:
++  a:
++    steps:
++      - run: go install github.com/akira-toriyama/furrow/apps/tui/cmd/ridge@v0.2.0
++      - run: echo akira-toriyama/furrow@apps/tui/v0.2.0
++EOF
++)" "$(printf 'other-line\tv0.2.0\t4\nother-line\tapps/tui/v0.2.0\t5')"
++
+ # A file with no furrow reference produces no records — and exits 0.
+ case_ "no reference, no records" "$(cat <<'EOF'
+ jobs:
+diff --git a/tests/go-toolchain-bump.test.sh b/tests/go-toolchain-bump.test.sh
+index d8d5e51..0347a2b 100644
+--- a/tests/go-toolchain-bump.test.sh
++++ b/tests/go-toolchain-bump.test.sh
+@@ -43,7 +43,7 @@ set -uo pipefail
+ author="$1"; id="$2"; full="$3"; base="$4"; branch="$5"; message="$6"; shift 6
+ r="${full##*/}"
+ printf '%s|%s|%s|%s|%s|%s|%s\n' "$author" "$id" "$full" "$base" "$branch" \
+-  "$(printf '%s' "$message" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')" "$*" | sed "s|$STUB_HOME|HOME|g; s|[^|]*/go\.mod\.new:|NEW:|" >> "$STUB_HOME/land.log"
++  "$(printf '%s' "$message" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')" "$*" | sed "s|$STUB_HOME|HOME|g; s|[^| ]*/go\.mod\.new:|NEW:|g" >> "$STUB_HOME/land.log"
+ src="${1%%:*}"
+ cp "$src" "$STUB_HOME/landed-$r.mod"
+ case "$(cat "$STUB_HOME/land-$r" 2>/dev/null || echo landed)" in
+@@ -71,6 +71,8 @@ chmod +x "$stub_dir/curl"
+ #   tip-<r>               the default branch's tip sha; absent = 500
+ #   gomod-<r>             the root go.mod; absent = 404. gomod-<r>.500 present
+ #                         = 500. gomod-<r>.blank present = a file with no content
++#   line-<r>-<line>       apps/<line>/go.mod; empty = a line without one. No
++#                         line at all = apps/ is 404
+ #   prs-<r>.json          the open pull list (gh pr list); absent = [].
+ #                         prs-<r>.fail present = the list fails
+ #   authors-<r>-<n>       the pull's commit author names, one per line;
+@@ -124,6 +126,13 @@ case "$cmd $sub $verb" in
+       repos/*/git/ref/heads/*)
+         [ -e "$STUB_HOME/tip-$rr" ] || { echo "gh: HTTP 500" >&2; exit 1; }
+         emit "$(jq -n --arg s "$(cat "$STUB_HOME/tip-$rr")" '{object: {sha: $s}}')" ;;
++      repos/*/contents/apps\?*)
++        ls "$STUB_HOME"/line-"$rr"-* >/dev/null 2>&1 || { echo "gh: HTTP 404: Not Found" >&2; exit 1; }
++        emit "$(for f in "$STUB_HOME"/line-"$rr"-*; do printf '%s\n' "${f##*/line-"$rr"-}"; done | jq -R '{type: "dir", name: .}' | jq -s .)" ;;
++      repos/*/contents/apps/*/go.mod*)
++        l="${path#*/contents/apps/}"; f="$STUB_HOME/line-$rr-${l%%/*}"
++        [ -s "$f" ] || { echo "gh: HTTP 404: Not Found" >&2; exit 1; }
++        emit "$(jq -n --arg c "$(base64 < "$f" | tr -d '\n')" '{sha: "b", content: $c}')" ;;
+       repos/*/contents/go.mod*)
+         [ -e "$STUB_HOME/gomod-$rr.500" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+         [ -e "$STUB_HOME/gomod-$rr.blank" ] && { emit '{"sha":"b","content":""}'; exit 0; }
+@@ -497,5 +506,28 @@ run_script o; rc=$?
+ check "step summary is written" grep -q '^| 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |$' "$GITHUB_STEP_SUMMARY"
+ unset GITHUB_STEP_SUMMARY
+ 
++# ── a repo that ships lines from apps/<line>/ and has no root go.mod ───────
++# modline <repo> <line> <go-line-version> [toolchain-line]
++modline() { { printf 'module example.com/%s/apps/%s\n\ngo %s\n' "$1" "$2" "$3"; [ "$#" -lt 4 ] || printf '\n%s\n' "$4"; } > "$STUB_HOME/line-$1-$2"; }
++fresh
++repo mono
++modline mono cli 1.26.0 'toolchain go1.26.11'
++modline mono tui 1.26.0 'toolchain go1.26.2'
++modline mono web 1.27.0 'toolchain go1.27.0'
++modline mono mcp 1.26.0
++: > "$STUB_HOME/line-mono-docs"
++pr mono 5 go-toolchain/go1.26.12 o "$bot"
++pr mono 6 go-toolchain/go1.27.5 o "$bot"
++pr mono 4 go-toolchain/go1.26.11 o "$bot"
++APPLY=1 BOT_ID=9 run_script o; rc=$?
++check "lines: exit 0" [ "$rc" -eq 0 ]
++check "lines: the two on one minor land in one commit, named from the oldest" landlog 'go-toolchain/go1.26.12|:arrow_up:(deps)~ raise the Go toolchain to go1.26.12 (go1.26.2 -> go1.26.12)\n\napps/cli/go.mod\napps/tui/go.mod|'
++check "lines: …both files on it" landlog '|NEW:apps/cli/go.mod NEW:apps/tui/go.mod'
++check "lines: the one on another minor gets its own branch" landlog 'go-toolchain/go1.27.5|:arrow_up:(deps)~ raise the Go toolchain to go1.27.5 (go1.27.0 -> go1.27.5)\n\napps/web/go.mod|'
++check "lines: the line without a toolchain line is quiet, and the one without a go.mod is passed over" line "no-toolchain: o/mono apps/mcp"
++check "lines: the older pull is closed" line "closed-stale: o/mono#4 go-toolchain/go1.26.11"
++check "lines: both current pulls stay" [ "$(grep -c 'closed-stale: o/mono#[56]' "$stub_dir/out")" -eq 0 ]
++check "lines: counts" line "done: bumps=2 landed=2 level=0 prs=2 up-to-date=0 no-toolchain=1 no-go-mod=0 closed-stale=1"
++
+ [ "$fails" -eq 0 ] || { echo "$fails go-toolchain-bump case(s) failed"; exit 1; }
+ echo "all go-toolchain-bump cases passed"

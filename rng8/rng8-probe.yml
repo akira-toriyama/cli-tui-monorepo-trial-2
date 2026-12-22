@@ -1,0 +1,76 @@
+# Measurement for t-rng8. This branch never merges.
+name: rng8-probe
+on:
+  push:
+    branches: [wo/rng8-probe]
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  repin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: '29'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Ritual in a line's directory, on the branch with the older dependencies
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch wo/rng8-old-list
+          sh apps/cli/scripts/repin-vendorhash.sh --check || true
+          sh apps/cli/scripts/repin-vendorhash.sh
+          git status --short
+          git diff
+          sh apps/cli/scripts/repin-vendorhash.sh --check
+          git commit -qam ':package:(nix)= pin the vendorHash of the older dependencies'
+          git push origin HEAD:wo/rng8-old-list
+          head="$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)"
+          git switch "$head"
+          git merge -q -m 'Merge the base branch' wo/rng8-old-list
+          git push origin "HEAD:$head"
+          sh apps/cli/scripts/repin-vendorhash.sh --check && exit 1 || echo "stale on the bump, as in production"
+          git switch wo/rng8-probe
+      - name: The hub's fleet-repin, changed for lines, on the bump
+        run: |
+          set -euo pipefail
+          sleep 10
+          sed 's|^  if ! db=.*; then$|  if ! db=wo/rng8-old-list; then|' probe/scripts/fleet-repin.sh > probe/scripts/run.sh
+          grep -n 'if ! db=' probe/scripts/run.sh
+          APPLY=1 bash probe/scripts/run.sh "${REPO%/*}" "${REPO#*/}"
+          gh pr diff "$PR" --repo "$REPO" -- | grep -A12 'flake.nix' || true
+          APPLY=0 bash probe/scripts/run.sh "${REPO%/*}" "${REPO#*/}" | grep '#29'
+  codeql-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: go
+          build-mode: autobuild
+          db-location: ${{ runner.temp }}/db
+      - uses: github/codeql-action/analyze@v4
+        with:
+          upload: never
+          output: ${{ runner.temp }}/sarif
+          skip-queries: true
+      - name: Which modules did it extract
+        run: |
+          set -uo pipefail
+          z="$(find "$RUNNER_TEMP/db" -name src.zip | head -1)"; echo "$z"
+          unzip -Z1 "$z" | grep '\.go$' | grep -oE 'apps/[^/]+' | sort | uniq -c
+          for l in cli tui mcp; do echo "$l in git: $(git ls-files "apps/$l" | grep -c '\.go$') (tests: $(git ls-files "apps/$l" | grep -c '_test\.go$'))"; done
